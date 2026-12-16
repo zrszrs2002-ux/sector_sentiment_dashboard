@@ -28,6 +28,7 @@ def get_hf_token() -> str:
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data"
+LAB_DIR = DATA_DIR / "model_lab"
 DICTIONARY_DIR = DATA_DIR / "dictionaries"
 RSS_SOURCES_PATH = DATA_DIR / "rss_sources.json"
 DEMO_PROCESSED_ARTICLES_PATH = DATA_DIR / "processed_articles.csv"

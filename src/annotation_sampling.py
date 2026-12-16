@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.config import ANNOTATION_SAMPLE_SEED, ANNOTATION_SAMPLE_SIZE
+from src.config import ANNOTATION_SAMPLE_SEED, ANNOTATION_SAMPLE_SIZE, REAL_PROCESSED_ARTICLES_PATH
 from src.preprocessing import write_csv_atomic
 
 
@@ -212,10 +212,14 @@ def generate_annotation_samples(
     processed = read_required_csv(processed_path, prediction_fields).drop_duplicates(
         "article_id", keep="last"
     )
+    if Path(processed_path).resolve() == REAL_PROCESSED_ARTICLES_PATH.resolve():
+        from src.model_replay import REPLAY_PATH, verified_view
+        if REPLAY_PATH.exists():
+            processed = verified_view(processed)
     # Historical files predate provenance. Do not silently treat a known
     # lexicon fallback (including a failed FinBERT batch) as a FinBERT result.
     if "sentiment_engine" in processed:
-        processed = processed[processed["sentiment_engine"].fillna("").isin(["", "finbert"])].copy()
+        processed = processed[processed["sentiment_engine"].eq("finbert")].copy()
     if "processing_error" in processed:
         processed = processed[processed["processing_error"].fillna("").eq("")].copy()
     if processed.empty:
@@ -241,7 +245,12 @@ def generate_annotation_samples(
         raise ValueError("No news items in raw and processed could be aligned by article_id.")
 
     for column in PROBABILITY_COLUMNS.values():
-        candidates[column] = pd.to_numeric(candidates[column], errors="coerce").fillna(0.0)
+        candidates[column] = pd.to_numeric(candidates[column], errors="coerce")
+    probs = candidates[list(PROBABILITY_COLUMNS.values())]
+    valid = (probs.ge(0) & probs.le(1)).all(axis=1) & probs.sum(axis=1).sub(1).abs().le(0.0015)
+    candidates = candidates[valid].copy()
+    if candidates.empty:
+        raise ValueError("No valid FinBERT probability vectors to sample.")
     candidates["predicted_sentiment_finbert"] = candidates.apply(finbert_label, axis=1)
     candidates["predicted_sector"] = (
         candidates["sector"].fillna("").astype(str).str.strip().replace("", "Unmapped")
