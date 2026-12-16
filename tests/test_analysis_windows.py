@@ -42,6 +42,16 @@ class AnalysisWindowTests(unittest.TestCase):
         drivers = top_driver_articles(data, window_hours=24, min_events=1, reference_time=self.now)
         self.assertEqual(drivers.event_article_count.tolist(), [1])
 
+    def test_cutoffs_ignore_failures_future_records_and_preserve_mixed_precision(self):
+        from src.daily_snapshots import articles_to_dataframe
+        from src.data_loader import collection_cutoffs
+
+        times = ["2026-07-21T09:00:00Z", "2026-07-21T09:08:00.900+00:00",
+                 "2026-07-23T14:00:00Z", "2026-07-22T01:00:00Z"]
+        data = articles_to_dataframe([dict(self.article(0), collected_at=t, published_at=t) for t in times])
+        data.loc[3, "processing_error"] = "bad row"
+        self.assertEqual(collection_cutoffs(data, self.now), [pd.Timestamp(times[1])])
+
     def test_no_false_delta_from_missing_days_or_retroactive_backfill(self):
         data = pd.DataFrame([self.article(1), self.article(95, name="old"),
                              self.article(30, collected=self.now, name="backfilled")])

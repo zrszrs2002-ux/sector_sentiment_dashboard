@@ -100,3 +100,26 @@ class DashboardTests(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertEqual(app.metric[0].value, "10")
             self.assertTrue(any("Story 00" in item.value for item in app.markdown))
+
+    def test_select_collection_day_excludes_later_backfills_even_in_history(self):
+        frame = pd.concat([self.frame] * 4, ignore_index=True)
+        frame["collected_at"] += pd.to_timedelta([0, 1, 24, 25], unit="h")
+        frame["title"] = ["Early", "At cutoff", "Backfill", "Failed"]
+        frame.loc[3, "processing_error"] = "invalid"
+        with patch("src.ui_helpers.load_dashboard_history", return_value=frame), \
+                patch("src.data_loader.has_real_articles", return_value=True), \
+                patch("src.brief_generator.read_latest_brief", return_value={
+                    "content": "Future brief", "metadata": {"data_window_end": "2020-01-02T13:00:00Z"}
+                }):
+            app = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=20).run()
+            replay = next(x for x in app.sidebar.selectbox if x.label == "Analysis cutoff")
+            self.assertEqual(len(replay.options), 3)
+            replay.select_index(2).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.metric[0].value, "2")
+            self.assertFalse(any("Future brief" in x.value for x in app.markdown))
+            app.switch_page("pages/4_Article_Explorer.py").run()
+            app.checkbox[0].check().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.metric[0].value, "2")
+            self.assertFalse(any("Backfill" in x.value for x in app.markdown))

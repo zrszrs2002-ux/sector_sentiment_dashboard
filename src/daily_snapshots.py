@@ -113,7 +113,7 @@ def articles_to_dataframe(records: list[dict[str, str]]) -> pd.DataFrame:
     df = df.reindex(columns=EXPECTED_ARTICLE_COLUMNS)
 
     for column in ["published_at", "collected_at"]:
-        df[column] = pd.to_datetime(df[column], utc=True, errors="coerce")
+        df[column] = pd.to_datetime(df[column], utc=True, errors="coerce", format="mixed")
 
     numeric_columns = [
         "p_positive",

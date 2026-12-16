@@ -29,6 +29,7 @@ from src.data_loader import DEMO_DATA_LABEL, REAL_DATA_LABEL, has_real_articles
 from src.brief_generator import generate_daily_brief
 from src.news_collector import collect_rss_news
 from src.sentiment_model import sentiment_backend_status
+from src.ui_helpers import render_cutoff_selector
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -79,6 +80,8 @@ if st.sidebar.button("Fetch latest news", type="primary"):
                 st.sidebar.caption(f"Brief gate: {result['brief_result'].get('message', '')}")
             if result.get("raw_size_warning"):
                 st.sidebar.warning(result["raw_size_warning"])
+
+render_cutoff_selector(st.session_state["data_source_mode"])
 
 if st.sidebar.button("Regenerate brief now"):
     st.session_state["confirm_force_brief"] = True

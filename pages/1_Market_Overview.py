@@ -162,8 +162,10 @@ with right:
 
 brief = read_latest_brief(source_mode)
 meta = brief["metadata"]
-if brief["content"]:
-    cutoff = pd.to_datetime(meta.get("data_window_end"), utc=True, errors="coerce")
+cutoff = pd.to_datetime(meta.get("data_window_end"), utc=True, errors="coerce")
+if st.session_state.get("replay_as_of") and (pd.isna(cutoff) or cutoff > end):
+    st.caption("No saved brief at this cutoff. Later briefs are hidden during replay.")
+elif brief["content"]:
     current = (
         meta.get("pipeline_revision") == PIPELINE_REVISION and pd.notna(cutoff)
         and pd.Timedelta(0) <= end - cutoff < pd.Timedelta(days=1)

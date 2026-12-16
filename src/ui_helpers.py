@@ -6,9 +6,12 @@ from plotly.subplots import make_subplots
 
 from src.config import (
     DATA_DIR, DEMO_PROCESSED_ARTICLES_PATH, METRIC_COLUMNS, METRIC_LABELS,
-    REAL_PROCESSED_ARTICLES_PATH,
+    REAL_PROCESSED_ARTICLES_PATH, WORKING_SET_DAYS,
 )
-from src.data_loader import DEMO_DATA_LABEL, REAL_DATA_LABEL, filter_working_set, load_articles, replay_time
+from src.data_loader import (
+    DEMO_DATA_LABEL, REAL_DATA_LABEL, analysis_window, collection_cutoffs,
+    filter_working_set, load_articles, replay_time,
+)
 
 # Heatmap colors follow metric semantics: green = optimism, red tones = caution metrics, blue = attention.
 _HEATMAP_COLOR_SCALES = {
@@ -266,6 +269,24 @@ def load_dashboard_history(source_mode: str) -> pd.DataFrame:
     return _cached_articles(source_mode, tuple(versions))
 
 
+def render_cutoff_selector(source_mode: str) -> None:
+    """Mount in the app shell so the selection survives page changes."""
+    st.session_state["replay_as_of"] = None
+    if source_mode != REAL_DATA_LABEL:
+        return
+    times = collection_cutoffs(load_dashboard_history(source_mode), pd.Timestamp.now(tz="UTC"))
+    if not times:
+        return
+    choice = st.sidebar.selectbox(
+        "Analysis cutoff", ["Automatic", *(t.isoformat() for t in times)],
+        format_func=lambda value: value if value == "Automatic" else f"{pd.Timestamp(value):%Y-%m-%d %H:%M UTC}",
+        help="Replay the last collection of a UTC day with current rules and saved event IDs. "
+             "The collector, brief generator and annotation evaluation always run independently.",
+    )
+    if choice != "Automatic":
+        st.session_state["replay_as_of"] = choice
+
+
 def load_selected_articles(load_all_history: bool = False):
     """An archived view is explicit; never move the publication clock to fit old news."""
     source_mode = st.session_state.get("data_source_mode", REAL_DATA_LABEL)
@@ -274,19 +295,25 @@ def load_selected_articles(load_all_history: bool = False):
         st.warning("Real news is missing or unreadable. Showing the offline demo instead.")
         source_mode = DEMO_DATA_LABEL
         history = load_dashboard_history(source_mode)
-    if load_all_history and not history.empty:
-        return history, source_mode
-
     demo = source_mode == DEMO_DATA_LABEL
-    df = filter_working_set(history, replay=demo)
-    if not demo and df.empty and not history.empty:
-        # Future-dated imports must not move the dashboard into the future.
-        now = pd.Timestamp.now(tz="UTC")
-        past = history[history["collected_at"].le(now) & history["published_at"].le(now)]
-        df = filter_working_set(past, replay=True)
-        if not df.empty:
+    chosen = None if demo else st.session_state.get("replay_as_of")
+    now = pd.Timestamp.now(tz="UTC")
+    if chosen:
+        end = min(pd.Timestamp(chosen), now)
+        st.info(f"Historical replay · {end:%Y-%m-%d %H:%M UTC} · Current rules, retained event IDs.")
+        if load_all_history:
+            return history[history["collected_at"].le(end) & history["published_at"].le(end)].copy(), source_mode
+        df = analysis_window(history, end, pd.Timedelta(days=WORKING_SET_DAYS))
+    elif load_all_history and not history.empty:
+        return history, source_mode
+    else:
+        df = filter_working_set(history, replay=demo)
+    if not demo and not chosen and df.empty and not history.empty:
+        times = collection_cutoffs(history, now)
+        if times:
+            df = analysis_window(history, times[0], pd.Timedelta(days=WORKING_SET_DAYS))
             st.warning(
-                f"Historical replay · as of {replay_time(df):%Y-%m-%d %H:%M UTC}. "
+                f"Historical replay · as of {times[0]:%Y-%m-%d %H:%M UTC}. "
                 "No recent news in the live window. Use Fetch latest news to refresh."
             )
     elif demo and not df.empty:
