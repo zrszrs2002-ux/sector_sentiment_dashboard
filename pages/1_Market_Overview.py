@@ -2,7 +2,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.aggregation import market_from_sectors, sector_metrics
+from src.aggregation import event_keys, market_from_sectors, sector_metrics
 from src.brief_builder import day_comparison
 from src.brief_generator import read_latest_brief
 from src.config import (
@@ -113,7 +113,7 @@ scores = {key: value for key, value in market.items() if value is not None}
 st.caption(f"{source_mode} · {WORKING_SET_DAYS}-day coverage · Latest collection: {fmt_time(df['collected_at'].max())}")
 articles, events, publishers, sectors = st.columns(4)
 articles.metric("Articles", f"{len(df):,}", border=True)
-events.metric("Distinct events", f"{df['event_id'].fillna(df['article_id']).nunique():,}", border=True)
+events.metric("Distinct events", f"{event_keys(df).nunique():,}", border=True)
 publishers.metric("Publishers", f"{distinct_value_count(df['publisher'], df['source']):,}", border=True)
 sectors.metric("Covered sectors", f"{len(sector_df)} / 11", border=True)
 

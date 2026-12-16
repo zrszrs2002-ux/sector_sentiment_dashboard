@@ -109,3 +109,24 @@ class AnalysisWindowTests(unittest.TestCase):
         self.assertEqual(result.driver_score.tolist(), [75, 4])
         self.assertEqual(result.representative_driver_score.tolist(), [20, 4])
         self.assertEqual([r["article_id"] for r in result.iloc[0].event_articles], ["a", "z"])
+
+    def test_blank_ids_and_missing_outlets_count_the_same_in_every_view(self):
+        from src.aggregation import sector_metrics
+        from src.evaluation import coverage_summary
+
+        data = pd.DataFrame([self.article(i, name=str(i)) for i in range(5)])
+        data["article_id"] = [None, "", "a", "b", "c"]
+        data["event_id"] = [" ", None, "shared", " shared ", ""]
+        data["publisher"] = [None, float("nan"), " A | B ", pd.NA, "  "]
+        data["source"] = ["A", "A", "C", "A", "B"]
+        summary = market_coverage(data, self.now, pd.DataFrame(), REAL_DATA_LABEL)
+        self.assertEqual(summary["event_count_24h"], 4)
+        self.assertEqual(summary["publisher_count_24h"], 2)
+        self.assertEqual(coverage_summary(data)["source_count"], 2)
+        grouped = collapse_articles_by_event(data)
+        self.assertEqual(len(grouped), 4)
+        self.assertEqual(grouped.source_count.tolist(), [1, 1, 2, 1])
+        energy = sector_metrics(data).set_index("sector").loc["Energy"]
+        self.assertEqual((energy.event_count, energy.publisher_count), (4, 2))
+        data["sector"] = ["Unmapped", None, "", "Technology", "Energy"]
+        self.assertEqual(coverage_summary(data)["sector_coverage_count"], 2)

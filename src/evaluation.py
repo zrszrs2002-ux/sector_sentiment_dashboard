@@ -14,6 +14,7 @@ from src.aggregation import (
     weighted_mean,
 )
 from src.config import (
+    SECTORS,
     ATTENTION_MIN_HISTORY_DAYS,
     ANNOTATION_ERRORS_PATH,
     ANNOTATION_SAMPLE_SIZE,
@@ -61,8 +62,8 @@ def coverage_summary(df: pd.DataFrame) -> dict[str, int]:
             df["publisher"] if "publisher" in df else df.get("source", []),
             df.get("source", []),
         ),
-        "sector_coverage_count": int(df["sector"].nunique()) if "sector" in df else 0,
-        "unmapped_article_count": int((df["sector"].astype(str) == "Unmapped").sum()) if "sector" in df else 0,
+        "sector_coverage_count": int(df.loc[df["sector"].isin(SECTORS), "sector"].nunique()) if "sector" in df else 0,
+        "unmapped_article_count": int((~df["sector"].isin(SECTORS)).sum()) if "sector" in df else 0,
         "duplicate_article_count": int(df["is_duplicate"].sum()) if "is_duplicate" in df else 0,
         "time_parse_error_count": int(df["time_parse_error"].fillna("").astype(str).str.len().gt(0).sum()) if "time_parse_error" in df else 0,
         "processing_error_count": int(df["processing_error"].fillna("").astype(str).str.len().gt(0).sum()) if "processing_error" in df else 0,

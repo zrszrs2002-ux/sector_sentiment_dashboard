@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pandas as pd
 
-from src.aggregation import event_representatives
+from src.aggregation import event_keys, event_representatives
 from src.config import DRIVER_MIN_EVENTS, DRIVER_WINDOW_HOURS, EVENT_COVERAGE_BOOST
-from src.event_clustering import split_sources
+from src.rss_sources import split_multi_value
 
 
 def macro_articles(df: pd.DataFrame) -> pd.DataFrame:
@@ -57,26 +57,13 @@ def add_driver_scores(df: pd.DataFrame) -> pd.DataFrame:
     return scored
 
 
-def _with_event_keys(df: pd.DataFrame) -> pd.DataFrame:
-    working = df.copy()
-    if "article_id" in working:
-        fallback = working["article_id"].fillna("").astype(str)
-    else:
-        fallback = pd.Series([f"row-{index}" for index in working.index], index=working.index)
-    if "event_id" not in working:
-        working["event_id"] = fallback
-    else:
-        event_ids = working["event_id"].fillna("").astype(str).str.strip()
-        working["event_id"] = event_ids.where(event_ids.ne(""), fallback)
-    return working
-
-
 def collapse_articles_by_event(df: pd.DataFrame) -> pd.DataFrame:
     """Return one highest-agg-weight representative per persisted event ID."""
     if df.empty:
         return df.copy()
 
-    working = _with_event_keys(df)
+    working = df.copy()
+    working["event_id"] = event_keys(df)
     # Sort the frame twice, not thousands of tiny frames once per event.
     representatives = event_representatives(working).set_index("event_id", drop=False)
     representatives = representatives.loc[working["event_id"].unique()].copy()
@@ -105,11 +92,8 @@ def collapse_articles_by_event(df: pd.DataFrame) -> pd.DataFrame:
     for article in details.to_dict("records"):
         key = article.pop("event_id")
         articles.setdefault(key, []).append(article)
-        publisher = article["publisher"]
-        if pd.isna(publisher) or not publisher:
-            publisher = article["source"]
-        if pd.notna(publisher):
-            publishers.setdefault(key, set()).update(split_sources(publisher))
+        names = split_multi_value(article["publisher"]) or split_multi_value(article["source"])
+        publishers.setdefault(key, set()).update(names)
 
     stored = pd.to_numeric(working.get("source_count", pd.Series(0, index=working.index)), errors="coerce")
     fallback = stored.fillna(0).groupby(working["event_id"]).max().to_dict()

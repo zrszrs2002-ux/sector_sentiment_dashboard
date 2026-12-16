@@ -16,6 +16,7 @@ from src.config import (
     SECTOR_DAILY_SCORES_PATH,
     SECTORS,
 )
+from src.rss_sources import distinct_value_count
 from src.scoring import WeightGroup, formula_values_from_record, resolve_weights
 
 
@@ -72,23 +73,32 @@ def weighted_quantile(values: pd.Series, weights: pd.Series, quantile: float) ->
     return float(ordered.iloc[min(position, len(ordered) - 1)]["value"])
 
 
+def event_keys(df: pd.DataFrame) -> pd.Series:
+    """Resolve missing event IDs without combining unrelated anonymous articles."""
+    def identifiers(field: str) -> pd.Series:
+        if field not in df:
+            return pd.Series("", index=df.index, dtype=str)
+        return df[field].fillna("").astype(str).str.strip()
+
+    events, articles = identifiers("event_id"), identifiers("article_id")
+    keys = events.where(events.ne(""), articles)
+    missing = keys.eq("")
+    if missing.any():
+        prefix = "unidentified-"
+        while keys.str.startswith(prefix).any():
+            prefix += "-"
+        keys.loc[missing] = [f"{prefix}{i}" for i in np.flatnonzero(missing)]
+    return keys
+
+
 def event_representatives(df: pd.DataFrame) -> pd.DataFrame:
     """Keep one highest-aggregation-weight article per event for event-level risk."""
     if df.empty:
         return df.copy()
     working = df.copy()
-    fallback = (
-        working["article_id"].fillna("").astype(str)
-        if "article_id" in working
-        else pd.Series([f"row-{index}" for index in working.index], index=working.index)
-    )
-    if "event_id" in working:
-        event_ids = working["event_id"].fillna("").astype(str).str.strip()
-        working["_event_key"] = event_ids.where(event_ids.ne(""), fallback)
-    else:
-        working["_event_key"] = fallback
+    working["_event_key"] = event_keys(working)
     working["_event_weight"] = safe_weights(working)
-    working["_event_article_id"] = fallback
+    working["_event_article_id"] = working.get("article_id", working["_event_key"]).fillna("").astype(str)
     representatives = working.sort_values(
         ["_event_key", "_event_weight", "_event_article_id"],
         ascending=[True, False, True],
@@ -101,16 +111,8 @@ def event_representatives(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def distinct_publisher_count(df: pd.DataFrame) -> int:
-    publishers: set[str] = set()
-    for row in df.to_dict("records"):
-        value = str(row.get("publisher", "") or "").strip()
-        if not value or value.lower() == "nan":
-            value = str(row.get("source", "") or "").strip()
-        for publisher in value.replace("|", ";").split(";"):
-            clean = publisher.strip()
-            if clean:
-                publishers.add(clean)
-    return len(publishers)
+    sources = df.get("source", [])
+    return distinct_value_count(df.get("publisher", sources), sources)
 
 
 def weighted_pairwise_absolute_distance(
@@ -433,7 +435,7 @@ def market_coverage(
     """Compare the observed 24h event count to prior, compatible snapshots."""
     from_time = as_of - pd.Timedelta(hours=24)
     recent = df[df["published_at"].between(from_time, as_of, inclusive="right")] if not df.empty else df
-    count = len(event_representatives(recent))
+    count = int(event_keys(recent).nunique())
     required = {"snapshot_date", "data_source", "pipeline_revision", "event_count_24h"}
     counts = pd.Series(dtype=float)
     if required.issubset(history.columns):
