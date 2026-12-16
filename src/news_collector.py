@@ -353,17 +353,17 @@ def merge_raw_records(existing: list[dict[str, str]], fetched: list[dict[str, st
     return merged_records + new_records, len(new_records), merged_context_count, new_records
 
 
-def collect_rss_news(process: bool = True) -> dict[str, Any]:
+def collect_rss_news(process: bool = True, *, generate_brief: bool = True) -> dict[str, Any]:
     """Serialize read/merge/publish across scheduled runs and dashboard sessions."""
     RAW_ARTICLES_PATH.parent.mkdir(parents=True, exist_ok=True)
     try:
         with FileLock(str(RAW_ARTICLES_PATH) + ".lock", timeout=0):
-            return _collect_rss_news(process)
+            return _collect_rss_news(process, generate_brief=generate_brief)
     except Timeout as exc:
         raise RuntimeError("Another news refresh is already running.") from exc
 
 
-def _collect_rss_news(process: bool) -> dict[str, Any]:
+def _collect_rss_news(process: bool, *, generate_brief: bool) -> dict[str, Any]:
     collection_started = perf_counter()
     require_dependencies()
     feed_configs = build_feed_configs()
@@ -434,7 +434,10 @@ def _collect_rss_news(process: bool) -> dict[str, Any]:
         processed_records_for_stats = final_records
         incremental_new_count = int(process_result["new_count"])
         reused_count = int(process_result["reused_count"])
-        brief_result = maybe_generate_daily_brief()
+        if generate_brief:
+            brief_result = maybe_generate_daily_brief()
+        else:
+            brief_result = {"status": "skipped", "message": "Local scan only; no API call."}
 
     raw_size_warning = ""
     if RAW_ARTICLES_PATH.exists():
