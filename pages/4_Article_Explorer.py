@@ -54,10 +54,14 @@ NO_RISK_LABEL = "No risk"
 def risk_set(value: object) -> frozenset[str]:
     """risk_category allows semicolon-separated multi-labels and blanks; blanks fall
     under the "No risk" filter option."""
+    if pd.isna(value):
+        return frozenset({NO_RISK_LABEL})
     parts = frozenset(part.strip() for part in str(value or "").split(";") if part.strip())
     return parts if parts else frozenset({NO_RISK_LABEL})
 
 
+time_filtered["risk_category"] = time_filtered["risk_category"].fillna("").replace("", NO_RISK_LABEL)
+time_filtered.loc[time_filtered["processing_error"].fillna("").ne(""), "risk_category"] = "Processing failed"
 time_filtered["_risk_set"] = time_filtered["risk_category"].map(risk_set)
 
 source_options = sorted(time_filtered["source"].dropna().unique().tolist())
@@ -178,7 +182,7 @@ else:
     }
     st.dataframe(
         filtered[display_columns],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
         column_config={**url_column_config(), **number_column_config},
     )

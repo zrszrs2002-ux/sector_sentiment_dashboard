@@ -100,7 +100,7 @@ def analysis_window(
         elapsed = (end - result["collected_at"]).dt.total_seconds() / 3600
         result["agg_weight"] = result["agg_weight"] * np.exp(-elapsed / TIME_DECAY_TAU_HOURS)
     result["time_weight"] = decay
-    result.attrs["as_of"] = end
+    result.attrs["as_of"] = end.isoformat()
     return result
 
 

@@ -19,10 +19,14 @@ st.title("Sector Comparison")
 st.caption(
     "Compares the enhanced six-dimension metrics across 11 sectors; Attention uses "
     "cross-sectional rank percentiles when history is under 30 days and automatically "
-    "switches to its own historical ECDF once enough data accumulates; Disagreement blends "
-    "weighted sentiment standard deviation with positive/negative polarity mix."
+    "switches to a historical percentile once enough compatible snapshots accumulate. "
+    "Disagreement is the weighted distance between pairs of article sentiments."
 )
 st.caption(f"Current data source: {source_mode}")
+sector_df = sector_df[sector_df["article_count"].gt(0)]
+if sector_df.empty:
+    st.info("No sector-level coverage in this window. Unmapped news is available in Article Explorer.")
+    st.stop()
 
 selected_sectors = st.multiselect(
     "Select sectors to overlay on the radar chart",
@@ -51,7 +55,7 @@ for sector in selected_sectors:
         )
     )
 apply_radar_theme(fig, "Sector Radar Comparison", height=460)
-st.plotly_chart(fig, use_container_width=True, theme=None)
+st.plotly_chart(fig, width="stretch", theme=None)
 
 st.subheader("Sector Heatmap")
 heatmap_mode = st.radio(
@@ -89,7 +93,7 @@ for index, (metric_column, ranking_title) in enumerate(ranking_specs):
                 color=METRIC_ACCENT_COLORS[metric_column],
                 height=190,
             ),
-            use_container_width=True,
+            width="stretch",
             theme=None,
         )
 
@@ -99,9 +103,10 @@ for metric_column in METRIC_COLUMNS:
     display_df[metric_column] = display_df[metric_column].astype(float).round(1)
 if "article_count" in display_df:
     display_df["article_count"] = display_df["article_count"].astype(int)
-ordered_columns = [column for column in ["sector", "article_count", *METRIC_COLUMNS] if column in display_df]
+ordered_columns = ["sector", "article_count", "event_count", "publisher_count", *METRIC_COLUMNS]
 display_df = display_df[ordered_columns].rename(
-    columns={"sector": "Sector", "article_count": "Articles", **METRIC_LABELS}
+    columns={"sector": "Sector", "article_count": "Articles", "event_count": "Events",
+             "publisher_count": "Publishers", **METRIC_LABELS}
 )
 metric_progress_config = {
     METRIC_LABELS[column]: st.column_config.ProgressColumn(
@@ -111,7 +116,7 @@ metric_progress_config = {
 }
 st.dataframe(
     display_df,
-    use_container_width=True,
+    width="stretch",
     hide_index=True,
     column_config=metric_progress_config,
 )

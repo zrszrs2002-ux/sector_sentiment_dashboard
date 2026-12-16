@@ -5,7 +5,6 @@ import streamlit as st
 
 from src.config import (
     ANNOTATION_BLIND_PATH,
-    ANNOTATION_ERRORS_PATH,
     ANNOTATION_GUIDE_PATH,
     ANNOTATION_KEY_PATH,
     ANNOTATION_META_PATH,
@@ -60,7 +59,7 @@ def render_confusion_matrix(matrix: pd.DataFrame) -> None:
         aspect="auto",
     )
     figure.update_layout(height=360, margin=dict(t=10))
-    st.plotly_chart(figure, use_container_width=True)
+    st.plotly_chart(figure, width="stretch")
 
 
 def render_reliability_curve(reliability: pd.DataFrame) -> None:
@@ -92,7 +91,7 @@ def render_reliability_curve(reliability: pd.DataFrame) -> None:
         yaxis={"range": [0, 1]},
         height=390,
     )
-    st.plotly_chart(figure, use_container_width=True)
+    st.plotly_chart(figure, width="stretch")
 
 
 df, source_mode = load_selected_articles()
@@ -194,7 +193,7 @@ with download_col:
             data=csv_download_bytes(download_blind),
             file_name="annotation_blind.csv",
             mime="text/csv",
-            use_container_width=True,
+            width="stretch",
         )
         if annotation_metadata_matches_blind(sample_metadata, download_blind):
             st.caption(
@@ -218,7 +217,7 @@ with guide_col:
             data=ANNOTATION_GUIDE_PATH.read_bytes(),
             file_name="annotation_guide.md",
             mime="text/markdown",
-            use_container_width=True,
+            width="stretch",
         )
     else:
         st.warning("docs/annotation_guide.md was not found.")
@@ -276,7 +275,7 @@ else:
         result = evaluate_model_annotations(
             annotations,
             annotation_key,
-            error_output_path=ANNOTATION_ERRORS_PATH,
+            error_output_path=None,  # Browsing/uploading must not replace shared evaluation files.
         )
     except ValueError as exc:
         st.error(f"Annotation data validation failed: {exc}")
@@ -294,7 +293,7 @@ else:
             st.markdown("**All-neutral baseline / Lexicon engine / FinBERT**")
             st.dataframe(
                 result["sentiment_comparison"].round(4),
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
             )
 
@@ -309,7 +308,7 @@ else:
                 st.markdown("**Per-Class Metrics**")
                 st.dataframe(
                     selected_report["per_class"].round(4),
-                    use_container_width=True,
+                    width="stretch",
                     hide_index=True,
                 )
             with right:
@@ -321,7 +320,7 @@ else:
                 render_reliability_curve(reliability)
                 st.dataframe(
                     reliability.round(4),
-                    use_container_width=True,
+                    width="stretch",
                     hide_index=True,
                 )
 
@@ -363,7 +362,7 @@ else:
             )
             st.dataframe(
                 result["risk"]["per_class"].round(4),
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
             )
 
@@ -389,7 +388,7 @@ else:
             ]
             st.dataframe(
                 filtered_errors.round(4),
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
             )
             st.download_button(
@@ -398,33 +397,33 @@ else:
                 file_name="sentiment_errors_filtered.csv",
                 mime="text/csv",
             )
-            st.caption(f"The full error list was written to {ANNOTATION_ERRORS_PATH}")
+            st.caption("The download reflects your filters. Viewing this report does not change stored labels.")
 
 st.divider()
 with st.expander("Current Data Diagnostics and Six-Dimension Formula Descriptive Comparison (not a robustness check)"):
     st.markdown("**Coverage Statistics**")
-    st.dataframe(coverage_summary_table(df), use_container_width=True, hide_index=True)
+    st.dataframe(coverage_summary_table(df), width="stretch", hide_index=True)
 
     st.markdown("**Output Distribution**")
-    st.dataframe(output_distribution(df).round(4), use_container_width=True, hide_index=True)
+    st.dataframe(output_distribution(df).round(4), width="stretch", hide_index=True)
 
     baseline_sector, enhanced_sector = formula_sector_outputs(df, source_mode)
     st.markdown("**Baseline vs Enhanced Six-Dimension Sector Distribution**")
     st.dataframe(
         formula_metric_comparison(baseline_sector, enhanced_sector).round(2),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
     st.markdown("**Sectors with the Largest Ranking Changes**")
     st.dataframe(
         formula_rank_changes(df, baseline_sector, enhanced_sector, source_mode).round(2),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
     st.markdown("**Side-by-Side Scores for Individual Articles**")
     st.dataframe(
         formula_article_examples(df, limit=3).round(2),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -490,7 +489,7 @@ else:
                 "sector_day_count": "Sector-day count",
             }
         ).round(4),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -506,7 +505,7 @@ else:
                 "minimum_top3_jaccard": "Minimum mean daily Top-3 Jaccard",
             }
         ).round(4),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
     st.caption(

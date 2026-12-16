@@ -240,6 +240,8 @@ def load_finbert_resources() -> FinbertResources:
 
 
 def sentiment_backend_status() -> str:
+    if not load_finbert_resources.cache_info().currsize:
+        return "Browsing stored scores · sentiment model loads only when processing new articles."
     return load_finbert_resources().status_message
 
 

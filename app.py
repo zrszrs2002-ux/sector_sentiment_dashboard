@@ -47,10 +47,7 @@ if st.session_state["data_source_mode"] not in source_options:
 if not real_available and st.session_state["data_source_mode"] == REAL_DATA_LABEL:
     st.session_state["data_source_mode"] = DEMO_DATA_LABEL
 if not real_available:
-    st.sidebar.warning(
-        "Real news data is empty or unreadable, so Demo data is used by default. "
-        "Click \u201cFetch latest news\u201d and then switch to real news."
-    )
+    st.sidebar.warning("No readable real-news archive. Fetch latest news, then switch to Real news.")
 
 st.sidebar.radio(
     "Data source",
@@ -104,10 +101,13 @@ if st.session_state.get("confirm_force_brief"):
             st.sidebar.error("Incorrect access PIN; brief generation was not called.")
         else:
             with st.spinner("Regenerating the daily market brief..."):
-                result = generate_daily_brief(
-                    source_mode=st.session_state.get("data_source_mode", REAL_DATA_LABEL),
-                    force=True,
-                )
+                try:
+                    result = generate_daily_brief(
+                        source_mode=st.session_state.get("data_source_mode", REAL_DATA_LABEL),
+                        force=True,
+                    )
+                except (OSError, ValueError) as exc:
+                    result = {"status": "failed", "message": f"Brief generation failed: {exc}"}
             st.session_state["confirm_force_brief"] = False
             if result.get("status") == "generated":
                 st.sidebar.success(result.get("message", "Brief generated."))

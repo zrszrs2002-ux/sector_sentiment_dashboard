@@ -91,7 +91,7 @@ def generate_rule_brief_from_payload(payload: dict[str, Any]) -> str:
     source_count = coverage.get("source_count", 0)
     coverage_note = f"Data coverage: {coverage.get('article_count', 0)} articles, {source_count} sources. "
     if not has_delta:
-        coverage_note += "No prior-day baseline yet; day-over-day comparison becomes available tomorrow."
+        coverage_note += "No comparable previous 24-hour window is available."
 
     driver_lines = [
         f"- {item.get('title', '')}: {item.get('driver_reason', '')}"
@@ -100,13 +100,17 @@ def generate_rule_brief_from_payload(payload: dict[str, Any]) -> str:
     ]
     risk_text = ", ".join(f"{key} ({value})" for key, value in risks.items()) or "no clearly concentrated category"
     mover_text = _mover_sentence(payload)
+    if scores.get("optimism") is None:
+        snapshot = "Insufficient sector coverage to report market scores. "
+    else:
+        snapshot = (
+            f"Over the past 24 hours, market optimism is {scores['optimism']:.1f}, "
+            f"fear is {scores['fear']:.1f}, and risk intensity is {scores['risk_intensity']:.1f}. "
+        )
 
     return (
         "### 1) Today's Market Snapshot\n"
-        f"Over the past 24 hours, market optimism is {float(scores.get('optimism', 0) or 0):.1f}, "
-        f"fear is {float(scores.get('fear', 0) or 0):.1f}, "
-        f"and risk intensity is {float(scores.get('risk_intensity', 0) or 0):.1f}. "
-        f"{delta_text}{coverage_note}\n\n"
+        f"{snapshot}{delta_text}{coverage_note}\n\n"
         "### 2) Sector Highlights and Movers\n"
         f"{top_optimism} leads on optimism; {top_risk} leads on risk intensity. "
         f"{mover_text}\n\n"
@@ -137,6 +141,9 @@ Fact and reasoning boundaries:
   "visible from the data" explanation, never present inference as new fact.
 
 Numbers and language conventions:
+- Missing scores mean insufficient coverage, not zero. Never infer changes from
+  absent baselines. Market Attention needs 30 comparable history days; omit it
+  when unavailable. A daily sector attention rank is not a market heat measure.
 - Round all numbers in the body to whole numbers. Every number must be paired with relative
   context (high/low judgment, ranking, prior-day comparison, or 7-day position); no bare
   number listing.
