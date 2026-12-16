@@ -222,3 +222,27 @@ class DashboardTests(unittest.TestCase):
                 self.assertTrue(next(x for x in app.button if x.label.startswith("Generate ")).disabled)
                 self.assertTrue(any("resampling is unavailable" in x.value for x in app.warning))
                 self.assertEqual(path.read_bytes(), b"")
+
+    def test_reader_actions_filter_without_changing_article_archive(self):
+        with patch.dict("os.environ", {"DASHBOARD_LOCAL": "0"}):
+            app = self.page("1_Market_Overview.py", REAL_DATA_LABEL)
+            app.button(key="save_old").click().run()
+            next(x for x in app.radio if x.label == "阅读顺序").set_value("收藏").run()
+            self.assertEqual(app.button(key="save_old").label, "取消收藏")
+            app.button(key="read_old").click().run()
+            next(x for x in app.radio if x.label == "阅读顺序").set_value("未读").run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any("没有事件" in msg.value for msg in app.info))
+            self.assertNotIn("seen", self.frame.columns)
+
+    def test_queue_pagination_supports_traversal_and_resets_on_filter(self):
+        frame = pd.concat([self.frame] * 9, ignore_index=True)
+        frame["event_id"] = frame["article_id"] = [f"event{i}" for i in range(len(frame))]
+        with patch("src.ui_helpers.load_dashboard_history", return_value=frame), \
+                patch.dict("os.environ", {"DASHBOARD_LOCAL": "0"}):
+            app = self.page("1_Market_Overview.py", REAL_DATA_LABEL)
+            app.button(key="next").click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.number_input(key="read_page").value, 2)
+            next(x for x in app.radio if x.label == "阅读顺序").set_value("最新").run()
+            self.assertEqual(app.number_input(key="read_page").value, 1)

@@ -100,7 +100,8 @@ def render_reliability_curve(reliability: pd.DataFrame) -> None:
 
 df, source_mode = load_selected_articles()
 
-st.title("Evaluation")
+st.title("历史评估与标注")
+st.caption("此页展示原始标注批次与其保存的预测，不代表当前重读模型。当前 FinBERT 的组外验证见「模型实验室」。")
 st.info(
     "This page evaluates the article classification layer: sentiment, sector mapping, risk "
     "labels, evidence sentences, and FinBERT calibration. Robustness checks for the "

@@ -1,6 +1,7 @@
 """Local launcher: single instance per checkout, loopback only, no implicit collection."""
 
 import argparse
+import os
 from http.client import HTTPConnection, HTTPException
 from importlib.util import find_spec
 from pathlib import Path
@@ -85,7 +86,7 @@ def launch(*, open_browser: bool = True, stop: bool = False) -> None:
             sys.executable, "-m", "streamlit", "run", "app.py",
             f"--server.address={HOST}", f"--server.port={port}",
             "--server.headless=true", "--browser.gatherUsageStats=false",
-        ], cwd=ROOT)
+        ], cwd=ROOT, env={**os.environ, "DASHBOARD_LOCAL": "1"})
         deadline = time.monotonic() + 45
         while not healthy(port):
             if process.poll() is not None or time.monotonic() > deadline:

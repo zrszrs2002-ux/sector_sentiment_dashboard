@@ -85,3 +85,44 @@
 .sector-matrix thead th:not(:first-child) {
     white-space: nowrap;
 }
+.desk-kicker {
+    font-size: .79rem; font-weight: 600; line-height: 1.65;
+    letter-spacing: .045em; color: #269f90;
+}
+.st-key-desk {
+    container-type: inline-size;
+}
+.st-key-desk [class*="st-key-story_"] h4 {
+    font-size: 1.12rem;
+    line-height: 1.4;
+    padding: 0;
+    letter-spacing: -.012em;
+}
+.st-key-desk [class*="st-key-story_"] h4 a {
+    color: inherit;
+    text-decoration: none;
+}
+.st-key-desk [class*="st-key-story_"] h4 a:hover {
+    text-decoration: underline;
+    text-underline-offset: .22rem;
+    color: #269f90;
+}
+.st-key-desk [class*="st-key-story_"] [data-testid="stText"] {
+    font-family: inherit; font-size: .93rem; opacity: .83;
+}
+.st-key-desk [class*="st-key-story_"] [data-testid="stVerticalBlock"] {
+    gap: .55rem;
+}
+.st-key-story_1 {border-top: 3px solid #239F91; border-radius: .65rem;}
+.st-key-brief-paper {
+    max-width: 52rem;
+    margin-inline: auto;
+}
+.st-key-brief-paper p {line-height:1.8;}
+@container (max-width: 47rem) {
+    .st-key-desk > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        flex: 1 1 100%;
+        width: 100%;
+        min-width: 100%;
+    }
+}

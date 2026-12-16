@@ -10,6 +10,12 @@ Disclaimer: This system automatically analyzes market sentiment from public fina
 
 Real news is the primary data source. Demo data is retained only as an offline fallback, testing scaffold, and UI demonstration sample. The current version includes an optional FinBERT wrapper. If its dependencies or model are unavailable, the system falls back to the offline lexicon sentiment engine and displays an explanatory message in the sidebar or command line.
 
+### Market Desk and Model Lab
+
+The new reading desk puts a deduplicated, filterable queue before the analytics. Windows launcher sessions save read state, bookmarks, watched sectors and new blind judgments locally. Other deployments use session state. The daily brief stays independent: manual regeneration requires a completed primary response, not a fallback. The project `.env` can supply `OPENAI_API_KEY` and a proxy; never commit credentials.
+
+After local model setup, run `python -m src.daily_run` for RSS, incremental FinBERT replay and shadow evaluation without paid generation. With a cached model, `python -m src.daily_run --offline` uses archived news only. Add `--rebuild` to discard prediction reuse. Model Lab trains a small calibration head, not the encoder, and compares grouped out-of-fold and later-window results. It does not deploy candidates automatically. See [design, validation and runbook](docs/market_desk.md).
+
 ### r5 · Reading the dashboard
 
 - The bundled archive works without downloading a model or supplying an API key. When upgrading an existing environment, rerun the installer in section 6 for locking and compatible web dependencies.
@@ -196,10 +202,10 @@ Set the API key in PowerShell before enabling the LLM locally:
 $env:OPENAI_API_KEY="your_api_key"
 ```
 
-Register a Windows Scheduled Task that collects every four hours:
+Register a local-only Windows scan at 06:00, 12:00, 18:00 and 23:00 local time while logged in. The script refuses to replace an existing task by default:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/setup_schedule.ps1
+& .\scripts\setup_schedule.ps1
 ```
 
 Inspect the task:

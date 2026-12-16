@@ -3,7 +3,8 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.config import METRIC_COLUMNS, METRIC_LABELS, WORKING_SET_DAYS
+from src.config import METRIC_COLUMNS, WORKING_SET_DAYS
+from src.reading_ui import METRIC_NAMES as METRIC_LABELS, SECTOR_NAMES
 from src.daily_snapshots import load_sector_snapshots, sector_trend
 from src.driver_analysis import collapse_articles_by_event
 from src.sector_views import WINDOW_LABELS, sector_window
@@ -33,7 +34,7 @@ def metric_table_from_row(row: pd.Series, value_label: str) -> list[dict[str, fl
 
 def render_reports(articles: pd.DataFrame, *, risk: bool = False) -> None:
     if articles.empty:
-        st.info("No matching reports in this window.")
+        st.info("当前窗口没有匹配的报道。")
         return
     for row in articles.head(10).to_dict("records"):
         with st.container(border=True):
@@ -50,7 +51,7 @@ def render_reports(articles: pd.DataFrame, *, risk: bool = False) -> None:
                 st.caption(f"Evidence · {evidence}")
 
 
-st.title("Sector Detail")
+st.title("板块追踪")
 df, source_mode = load_selected_articles()
 end = pd.Timestamp(df.attrs["as_of"])
 request = st.session_state.pop("inspect_request", None)
@@ -60,7 +61,7 @@ if request:
 st.session_state.setdefault("detail_days", WORKING_SET_DAYS)
 window, choice, action = st.columns([1, 1.5, 1.2], vertical_alignment="bottom")
 days = window.selectbox(
-    "Window", list(WINDOW_LABELS), format_func=WINDOW_LABELS.get, key="detail_days",
+    "时间窗口", list(WINDOW_LABELS), format_func=lambda n: "24 小时" if n == 1 else f"{n} 天", key="detail_days",
 )
 articles, scores = sector_window(df, end, days, source_mode)
 if scores.empty:
@@ -69,10 +70,10 @@ if scores.empty:
 options = scores["sector"].tolist()
 if st.session_state.get("detail_sector") not in options:
     st.session_state.pop("detail_sector", None)
-selected_sector = choice.selectbox("Select sector", options, key="detail_sector")
+selected_sector = choice.selectbox("查看板块", options, key="detail_sector", format_func=SECTOR_NAMES.get)
 sector_articles = articles[articles["sector"].eq(selected_sector)]
 sector_row = scores.set_index("sector").loc[selected_sector]
-if action.button("Open articles", key="open_reports", icon=":material/article:", width="stretch"):
+if action.button("查看全部报道", key="open_reports", icon=":material/article:", width="stretch"):
     st.session_state["report_focus"] = {
         "sector": selected_sector, "days": days, "end": end.isoformat(),
         "source": source_mode, "replay": st.session_state.get("replay_as_of"),
@@ -87,21 +88,21 @@ with st.container(key="readings"):
     for slot, key in zip(st.columns(len(METRIC_COLUMNS)), METRIC_COLUMNS, strict=True):
         slot.metric(METRIC_LABELS[key], f"{sector_row[key]:.1f}")
 
-evidence_tab, profile_tab, trend_tab, table_tab = st.tabs(["Evidence", "Profile", "Trend", "All evidence"])
+evidence_tab, profile_tab, trend_tab, table_tab = st.tabs(["新闻证据", "板块画像", "历史趋势", "全部证据"])
 with evidence_tab:
-    view = st.radio("Show", ["Risk signals", "Positive", "Negative"], horizontal=True)
-    grouped = st.toggle("One representative per event", value=True)
+    view = st.radio("报道类型", ["风险信号", "正向", "负向"], horizontal=True)
+    grouped = st.toggle("每个事件仅显示代表报道", value=True)
     reports = collapse_articles_by_event(sector_articles) if grouped else sector_articles
     if grouped:
-        st.caption("Highest-weight report per event, as used for sector risk. Turn off to inspect other coverage.")
-    if view == "Risk signals":
+        st.caption("与风险计算一致，每个事件取最高权重的报道。关闭可查看其他版本。")
+    if view == "风险信号":
         matching = reports[reports["risk_intensity"].gt(0)].sort_values("risk_intensity", ascending=False)
-    elif view == "Positive":
+    elif view == "正向":
         matching = reports[reports["sentiment_score"].gt(0.05)].sort_values("sentiment_score", ascending=False)
     else:
         matching = reports[reports["sentiment_score"].lt(-0.05)].sort_values("sentiment_score")
-    st.caption(f"Showing {min(10, len(matching))} of {len(matching)} matches. Open articles for all reports.")
-    render_reports(matching, risk=view == "Risk signals")
+    st.caption(f"当前展示 {min(10, len(matching))} / {len(matching)} 条。点击「查看全部报道」可继续检索。")
+    render_reports(matching, risk=view == "风险信号")
 
 with profile_tab:
     labels = [METRIC_LABELS[column] for column in METRIC_COLUMNS]
@@ -132,8 +133,8 @@ with profile_tab:
         st.plotly_chart(count_bar_chart(counts, color="#4098e6"), width="stretch", theme=None)
 
 with trend_tab:
-    st.caption("Saved daily snapshots use their original lookback, not the window selected above.")
-    trend_days = st.radio("Trend window", [7, 30], index=1, horizontal=True)
+    st.caption("历史快照沿用采集时的模型和原有统计窗口，不是当前 FinBERT 的回算趋势。")
+    trend_days = st.radio("回溯天数", [7, 30], index=1, horizontal=True)
     snapshot_trend = sector_trend(
         load_sector_snapshots(source_mode), selected_sector, end, trend_days
     )

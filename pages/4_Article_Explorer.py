@@ -38,7 +38,7 @@ def facet(label: str, values: pd.Series) -> pd.Series:
     return parts.map(set(chosen).isdisjoint).eq(False)
 
 
-st.title("Article Explorer")
+st.title("新闻检索")
 focus = st.session_state.get("report_focus")
 if focus and (focus["source"] != st.session_state.get("data_source_mode", REAL_DATA_LABEL)
               or focus["replay"] != st.session_state.get("replay_as_of")):
@@ -51,26 +51,26 @@ if focus:
     days = focus["days"]
     df = analysis_window(load_dashboard_history(source_mode), end, pd.Timedelta(days=days))
     df = df[df["sector"].eq(focus["sector"])]
-    history_col.button("Clear sector focus", key="clear_focus", on_click=clear_focus)
+    history_col.button("清除板块限定", key="clear_focus", on_click=clear_focus)
     st.info(f"{focus['sector']} · {WINDOW_LABELS[days]} ending {end:%Y-%m-%d %H:%M UTC}")
 else:
     load_all_history = history_col.checkbox(
-        "Load full history", help="Include archived records outside the 30-day window.", on_change=first_page
+        "加载全部历史", help="Include archived records outside the 30-day window.", on_change=first_page
     )
     df, source_mode = load_selected_articles(load_all_history=load_all_history)
 group_by_event = group_col.checkbox(
-    "Group by event", help="Choose the highest-weight article among matching reports.", on_change=first_page
+    "按事件归并", help="Choose the highest-weight article among matching reports.", on_change=first_page
 )
-st.caption(f"{source_mode} · Publication times in UTC · Leave filters empty to include all.")
+st.caption(f"{source_mode} · 发布日期按 UTC 筛选，留空表示不限。")
 search_col, date_col = st.columns([3, 2])
 query = search_col.text_input(
-    "Search", placeholder="Headline, ticker, company, topic or event ID", on_change=first_page
+    "搜索", placeholder="新闻标题、股票代码、公司、主题或事件 ID", on_change=first_page
 ).strip()
 valid_times = df["published_at"].dropna()
 if not valid_times.empty:
     first, last = valid_times.min().date(), valid_times.max().date()
     dates = date_col.date_input(
-        "Publish date range", value=(first, last), min_value=first, max_value=last, on_change=first_page
+        "发布日期（UTC）", value=(first, last), min_value=first, max_value=last, on_change=first_page
     )
     if dates:
         # During range entry Streamlit returns a one-element tuple; clearing returns ().
@@ -106,7 +106,7 @@ sorts = {
     "Most negative": ("sentiment_score", True),
 }
 sort_col, view_col = st.columns(2)
-sort_mode = sort_col.selectbox("Sort by", list(sorts), on_change=first_page)
+sort_mode = sort_col.selectbox("排序方式", list(sorts), on_change=first_page)
 view_mode = view_col.radio(
     "Result view", ["Card view (clickable titles)", "Full table"], horizontal=True,
     key="article_explorer_view_mode",
@@ -179,7 +179,7 @@ if view_mode == "Card view (clickable titles)":
                 with st.expander(f"All {row['event_article_count']} matching reports"):
                     for member in row["event_articles"]:
                         st.markdown(f"- {markdown_article_link(member['title'], member['url'])} · {member['publisher']}")
-            with st.expander("Article details"):
+            with st.expander("报道依据与指标"):
                 details = {}
                 for column in detail_columns:
                     value = row.get(column)
