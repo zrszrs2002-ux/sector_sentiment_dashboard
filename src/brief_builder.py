@@ -6,7 +6,7 @@ from typing import Any
 import pandas as pd
 
 from src.aggregation import market_coverage, market_from_sectors, sector_metrics
-from src.config import BRIEF_WINDOW_HOURS, METRIC_COLUMNS, SECTORS
+from src.config import BRIEF_WINDOW_HOURS, METRIC_COLUMNS, SECTORS, WORKING_SET_DAYS
 from src.daily_snapshots import load_market_snapshots, load_sector_snapshots, select_snapshot_rows
 from src.data_loader import analysis_window
 from src.driver_analysis import macro_articles, top_driver_articles
@@ -252,19 +252,37 @@ def _sentiment_extremes(df: pd.DataFrame) -> dict[str, list[dict[str, str]]]:
     }
 
 
+def prior_observation(df: pd.DataFrame, end: pd.Timestamp) -> pd.Timestamp | None:
+    """Find a non-overlapping earlier cutoff with actual news, inside the working set."""
+    duration = pd.Timedelta(hours=BRIEF_WINDOW_HOURS)
+    collected = df["collected_at"]
+    published = df["published_at"]
+    # The entire earlier window must fit; otherwise its first hours would be truncated.
+    earliest = end - pd.Timedelta(days=WORKING_SET_DAYS) + duration
+    valid = collected.between(earliest, end - duration) & published.le(collected)
+    valid &= published.gt(collected - duration)
+    if "processing_error" in df:
+        valid &= df["processing_error"].fillna("").eq("")
+    cutoff = collected[valid].max()
+    return None if pd.isna(cutoff) else cutoff
+
+
 def day_comparison(
-    df: pd.DataFrame, data_source: str, end: pd.Timestamp, *, history_days: int = 1
+    df: pd.DataFrame, data_source: str, end: pd.Timestamp, *, history_days: int = 1,
+    baseline_end: pd.Timestamp | None = None,
 ) -> dict[str, Any]:
-    """Recompute adjacent, non-overlapping windows; never substitute a cumulative snapshot.
+    """Use adjacent windows unless the viewer explicitly selects a previous collection.
 
     Each window only includes articles already collected at that cutoff. Daily
     sector attention is ranked within the day, not against 7-day rolling volumes.
     """
     history = load_market_snapshots(data_source)
     duration = pd.Timedelta(hours=BRIEF_WINDOW_HOURS)
+    if baseline_end is not None and (history_days != 1 or baseline_end > end - duration):
+        raise ValueError("A custom comparison requires two non-overlapping windows.")
     days = []
     for offset in range(history_days + 1):
-        current_end = end - offset * duration
+        current_end = baseline_end if offset and baseline_end is not None else end - offset * duration
         articles, _, _ = _window_articles(df, current_end)
         if offset and articles.empty:
             break
@@ -277,13 +295,26 @@ def day_comparison(
 
     articles, sectors, scores, coverage = days[0]
     previous = days[1] if len(days) > 1 else None
+    previous_sectors = previous[1] if previous else sectors.head(0)
+    current_names = set(sectors.loc[sectors["article_count"].gt(0), "sector"])
+    previous_names = set(previous_sectors.loc[previous_sectors["article_count"].gt(0), "sector"])
+    shared = current_names & previous_names
+    deltas = _metric_deltas(scores, previous[2] if previous else None)
+    if not shared:
+        # Attention measures market-wide event volume, not a sector average.
+        deltas = {key: value if key == "attention" else None for key, value in deltas.items()}
     return {
         "articles": articles,
         "sectors": sectors,
         "scores": scores,
         "coverage": coverage,
         "previous_count": len(previous[0]) if previous else 0,
-        "deltas": _metric_deltas(scores, previous[2] if previous else None),
+        "baseline_end": baseline_end if baseline_end is not None else end - duration,
+        "previous_sectors": previous_sectors,
+        "shared_sectors": sorted(shared),
+        "gained_sectors": sorted(current_names - previous_names),
+        "lost_sectors": sorted(previous_names - current_names),
+        "deltas": deltas,
         "movers": _sector_movers(sectors, previous[1]) if previous else [],
         "positions": _seven_day_positions([row[2] for row in days[1:]], scores),
     }

@@ -69,6 +69,36 @@ class AnalysisWindowTests(unittest.TestCase):
         self.assertEqual([m["sector"] for m in result["movers"]], ["Energy"])
         self.assertIsNone(result["scores"]["attention"])
 
+    def test_observed_baseline_preserves_gap_and_respects_its_own_cutoff(self):
+        from src.brief_builder import prior_observation
+
+        data = pd.DataFrame([
+            self.article(1), self.article(6, name="overlap"),
+            self.article(96, name="older", value=0.4),
+            self.article(100, name="late", collected=self.now),
+        ])
+        end = prior_observation(data, self.now)
+        self.assertEqual(end, self.now - pd.Timedelta(hours=96))
+        daily = day_comparison(data, REAL_DATA_LABEL, self.now)
+        comparison = day_comparison(data, REAL_DATA_LABEL, self.now, baseline_end=end)
+        self.assertEqual(daily["previous_count"], 0)
+        self.assertEqual(comparison["previous_count"], 1)
+        self.assertEqual(comparison["deltas"]["optimism"], 28)
+        self.assertEqual(comparison["shared_sectors"], ["Energy"])
+        self.assertEqual(comparison["baseline_end"], end)
+        self.assertFalse(comparison["positions"])
+        with self.assertRaises(ValueError):
+            day_comparison(data, REAL_DATA_LABEL, self.now, baseline_end=self.now)
+        with self.assertRaises(ValueError):
+            day_comparison(data, REAL_DATA_LABEL, self.now, baseline_end=end, history_days=7)
+
+    def test_no_sector_change_if_market_coverage_has_no_overlap(self):
+        data = pd.DataFrame([self.article(1), dict(self.article(25), sector="Technology")])
+        day = day_comparison(data, REAL_DATA_LABEL, self.now)
+        self.assertFalse(day["shared_sectors"])
+        self.assertIsNone(day["deltas"]["optimism"])
+        self.assertFalse(day["movers"])
+
     def test_market_attention_needs_30_distinct_compatible_prior_days(self):
         news = pd.DataFrame([self.article(1), self.article(2), self.article(26, name="old")])
         news["event_id"] = "one"

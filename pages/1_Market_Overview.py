@@ -3,7 +3,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from src.aggregation import event_keys, market_from_sectors, sector_metrics
-from src.brief_builder import day_comparison
+from src.brief_builder import day_comparison, prior_observation
 from src.brief_generator import read_latest_brief
 from src.config import (
     ATTENTION_MIN_HISTORY_DAYS,
@@ -105,7 +105,15 @@ df, source_mode = load_selected_articles()
 end = pd.Timestamp(df.attrs["as_of"])
 sector_df = sector_metrics(df, data_source=source_mode)
 sector_df = sector_df[sector_df["article_count"].gt(0)]
-day = day_comparison(df, source_mode, end)
+prior = prior_observation(df, end)
+compare_collection = False
+if prior is not None and prior < end - pd.Timedelta(days=1):
+    compare_collection = st.toggle(
+        f"Compare 24-hour readings with the earlier collection on {fmt_time(prior)}",
+        help="Off: use the immediately preceding 24 hours. On: compare two separate 24-hour "
+             "windows. This is not a daily change and does not affect saved briefs.",
+    )
+day = day_comparison(df, source_mode, end, baseline_end=prior if compare_collection else None)
 coverage = day["coverage"]
 market = market_from_sectors(sector_df, coverage["attention"])
 scores = {key: value for key, value in market.items() if value is not None}
@@ -136,8 +144,16 @@ with right:
         st.info("No coverage in this window. Missing scores are not zeros.")
     elif not day["previous_count"]:
         st.info("Previous 24 hours: insufficient coverage to calculate changes.")
+    elif compare_collection:
+        hours = (end - prior) / pd.Timedelta(hours=1)
+        st.caption(f"Windows end {hours:.1f} hours apart · {day['previous_count']:,} earlier articles. Not a daily change.")
     else:
         st.caption(f"Change in points vs. previous 24 hours ({day['previous_count']:,} articles).")
+    if day["previous_count"] and (day["gained_sectors"] or day["lost_sectors"]):
+        st.caption(
+            f"Coverage changed: {len(day['shared_sectors'])} sectors in common. Each average uses its "
+            "own covered sectors. Sector-based changes are hidden when none overlap."
+        )
     for group in (METRIC_COLUMNS[:3], METRIC_COLUMNS[3:]):
         for slot, key in zip(st.columns(3), group, strict=True):
             value, delta = day["scores"][key], day["deltas"][key]

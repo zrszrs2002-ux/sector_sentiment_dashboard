@@ -49,6 +49,20 @@ class DashboardTests(unittest.TestCase):
             self.assertFalse(detail.selectbox)
             self.assertTrue(detail.info)
 
+    def test_sparse_archive_offers_an_explicit_non_daily_comparison(self):
+        older = self.frame.copy()
+        for field in ("published_at", "collected_at"):
+            older[field] -= pd.Timedelta(days=4)
+        older["p_positive"] = 0.4
+        with patch("src.ui_helpers.load_dashboard_history",
+                   return_value=pd.concat([older, self.frame], ignore_index=True)):
+            app = self.page("1_Market_Overview.py", REAL_DATA_LABEL)
+            self.assertFalse(any(x.delta for x in app.metric))
+            app.toggle[0].set_value(True).run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any("28.0" in x.delta for x in app.metric))
+            self.assertTrue(any("96" in x.value and "hours apart" in x.value for x in app.caption))
+
     def test_explorer_never_shows_nan_as_a_risk(self):
         app = self.page("4_Article_Explorer.py", REAL_DATA_LABEL)
         risks = next(x for x in app.multiselect if x.label == "Risk category")
