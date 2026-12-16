@@ -94,7 +94,7 @@ def generate_rule_brief_from_payload(payload: dict[str, Any]) -> str:
         coverage_note += "No comparable previous 24-hour window is available."
 
     driver_lines = [
-        f"- {item.get('title', '')}: {item.get('driver_reason', '')}"
+        f"- {item.get('impact_title') or item.get('title', '')}: {item.get('driver_reason', '')}"
         for item in drivers[:5]
         if item.get("title")
     ]

@@ -62,6 +62,15 @@ class DashboardTests(unittest.TestCase):
             self.assertFalse(app.get("plotly_chart"))
             self.assertTrue(any("unmapped" in x.value.lower() for x in app.info))
 
+    def test_article_links_tolerate_missing_titles_and_keep_links_inside_the_label(self):
+        from src.ui_helpers import article_url, markdown_article_link
+
+        self.assertEqual(markdown_article_link(pd.NA, float("nan")), "Untitled")
+        self.assertEqual(article_url("https://news.test/page(1)?a=b&c=d"), "https://news.test/page%281%29?a=b&c=d")
+        for bad in ("ftp://test", "https://", "https://[broken", "https://user@news.test", "https://test/\nfoo"):
+            self.assertEqual(article_url(bad), "")
+        self.assertNotIn("](https://other", markdown_article_link("news](https://other)", None))
+
     def test_demo_replays_without_live_dates_and_stops_before_empty_detail(self):
         app = self.page("1_Market_Overview.py", DEMO_DATA_LABEL)
         self.assertEqual(app.metric[0].value, "1")

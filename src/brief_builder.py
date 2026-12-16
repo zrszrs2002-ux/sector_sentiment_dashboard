@@ -155,7 +155,8 @@ def _drivers(df: pd.DataFrame) -> list[dict[str, Any]]:
     drivers = top_driver_articles(df, limit=5)
     rows: list[dict[str, Any]] = []
     for row in drivers.to_dict("records"):
-        evidence_sentence = str(row.get("evidence_sentence", ""))
+        evidence = row
+        impact = row.get("impact_article", row)
         event_id = str(row.get("event_id", ""))
         if event_id and "content_level" in df and "event_id" in df:
             fulltext_members = df[
@@ -166,17 +167,21 @@ def _drivers(df: pd.DataFrame) -> list[dict[str, Any]]:
                 fulltext_members["_weight"] = pd.to_numeric(
                     fulltext_members.get("agg_weight", 0), errors="coerce"
                 ).fillna(0)
-                evidence_sentence = str(
-                    fulltext_members.sort_values("_weight", ascending=False).iloc[0].get(
-                        "evidence_sentence", evidence_sentence
-                    )
-                )
+                candidate = fulltext_members.sort_values("_weight", ascending=False).iloc[0]
+                sentence = candidate.get("evidence_sentence")
+                if pd.notna(sentence) and str(sentence).strip():
+                    evidence = candidate
         rows.append(
             {
                 "title": str(row.get("title", "")),
                 "sector": str(row.get("sector", "")),
                 "driver_reason": str(row.get("driver_reason", "")),
-                "evidence_sentence": evidence_sentence,
+                "impact_title": str(impact.get("title", "")),
+                "impact_url": str(impact.get("url", "")),
+                "evidence_article_id": str(evidence.get("article_id", "")),
+                "evidence_title": str(evidence.get("title", "")),
+                "evidence_url": str(evidence.get("url", "")),
+                "evidence_sentence": str(evidence.get("evidence_sentence", "")),
                 "url": str(row.get("url", "")),
                 "source_count": int(row.get("source_count", 0) or 0),
                 "related_article_count": int(row.get("event_article_count", 1) or 1),

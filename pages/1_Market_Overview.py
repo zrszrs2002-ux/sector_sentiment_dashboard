@@ -11,6 +11,7 @@ from src.config import (
     SECTORS,
     DRIVER_MIN_EVENTS,
     DRIVER_WINDOW_HOURS,
+    EVENT_COVERAGE_BOOST,
     METRIC_COLUMNS,
     METRIC_LABELS,
     WORKING_SET_DAYS,
@@ -68,38 +69,41 @@ def render_driver_events(drivers: pd.DataFrame) -> None:
             )
             source_count = int(float(row.get("source_count", 0) or 0))
             article_count = int(float(row.get("event_article_count", 1) or 1))
-            boost_label = " \u00b7 coverage boost applied" if bool(row.get("coverage_boost_applied")) else ""
-            macro_label = " \u00b7 macro guaranteed" if bool(row.get("macro_guaranteed")) else ""
-            st.caption(
-                f"{row.get('sector', 'Unmapped')} \u00b7 {row.get('topic', '')} \u00b7 "
-                f"Event impact {float(row.get('driver_score', 0) or 0):.1f} · "
-                f"Representative sentiment {float(row.get('sentiment_score', 0) or 0):+.2f} \u00b7 {source_count} outlets"
-                f"{boost_label}{macro_label}"
-            )
-            st.write(str(row.get("driver_reason", "")))
+            impact = row["impact_article"]
+            boosted = row["coverage_boost_applied"]
+            labels = [str(row["sector"]), fmt_time(row["published_at"]),
+                      f"Impact {row['driver_score']:.1f}", f"Sentiment {row['sentiment_score']:+.2f}",
+                      f"{source_count} publisher{'s' if source_count != 1 else ''}"]
+            if row["macro_guaranteed"]:
+                labels.append("Macro slot")
+            st.caption(" · ".join(labels))
+            if impact["article_id"] != row["article_id"]:
+                st.markdown(f"**Highest impact:** {markdown_article_link(impact['title'], impact['url'])}")
+            st.write(row["driver_reason"])
+            for name, field in (("Evidence", "evidence_sentence"), ("Risk evidence", "risk_evidence")):
+                value = impact.get(field)
+                if pd.notna(value) and str(value).strip():
+                    if field == "risk_evidence" and str(value) == str(impact.get("evidence_sentence")):
+                        continue
+                    st.caption(f"{name} · {value}")
 
-            evidence = row.get("evidence_sentence")
-            if pd.notna(evidence) and str(evidence).strip():
-                st.caption(f"Evidence · {evidence}")
-            risk = row.get("risk_evidence")
-            if pd.notna(risk) and str(risk).strip() and risk != evidence:
-                st.caption(f"Risk evidence · {risk}")
-
-            if article_count > 1:
-                other_media_count = max(0, source_count - 1)
-                media_label = (
-                    f"{other_media_count} other outlets covered this"
-                    if other_media_count
-                    else f"{article_count - 1} other reprint(s) of this story"
-                )
-                with st.expander(f"{media_label} \u00b7 view all {article_count} articles in this cluster"):
-                    for article in row.get("event_articles", []):
-                        st.markdown(
-                            f"- {markdown_article_link(article.get('title'), article.get('url'))}  "
-                            f"  {article.get('publisher', '') or article.get('source', '')} \u00b7 "
-                            f"{fmt_time(article.get('published_at'))}"
-                        )
-
+            with st.expander(f"Score breakdown · {article_count} report{'s' if article_count != 1 else ''}"):
+                st.caption("Headline and sentiment use the highest-weight report. Impact uses the "
+                           "highest-scoring report in this window, not the sum of reprints.")
+                parts = impact["driver_points"]
+                st.write(" + ".join(f"{label} {points:.2f}" for label, points in parts.items()))
+                boost = EVENT_COVERAGE_BOOST if boosted else 1.0
+                st.markdown(f"**{impact['driver_score']:.2f} × {boost:.2f} = {row['driver_score']:.2f}**")
+                st.caption("40% risk · 25% absolute sentiment · 20% uncertainty · 15% relative weight. "
+                           f"At least three publishers: ×{EVENT_COVERAGE_BOOST:.2f}.")
+                for article in row["event_articles"]:
+                    outlet = article.get("publisher")
+                    if pd.isna(outlet) or not outlet:
+                        outlet = article.get("source")
+                    st.markdown(
+                        f"- {markdown_article_link(article['title'], article['url'])} · "
+                        f"{outlet} · {fmt_time(article['published_at'])} · {article['driver_score']:.1f} pts"
+                    )
 
 st.title("Market Overview")
 df, source_mode = load_selected_articles()

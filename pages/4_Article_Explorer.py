@@ -6,6 +6,7 @@ from src.driver_analysis import collapse_articles_by_event
 from src.rss_sources import split_multi_value
 from src.sector_views import WINDOW_LABELS
 from src.ui_helpers import (
+    article_url,
     load_dashboard_history,
     load_selected_articles,
     markdown_article_link,
@@ -200,7 +201,7 @@ else:
         "source_weight": st.column_config.NumberColumn(format="%.2f"),
     }
     st.dataframe(
-        filtered[display_columns],
+        filtered[display_columns].assign(url=filtered["url"].map(article_url)),
         width="stretch",
         hide_index=True,
         column_config={**url_column_config(), **number_column_config},

@@ -30,7 +30,7 @@ def driver_reason(row: pd.Series) -> str:
         return "Contains a clear high-intensity risk factor that may pressure sector sentiment."
     if abs(float(row.get("sentiment_score", 0))) >= 0.25:
         return "Sentiment direction is pronounced, which may drive the optimism or fear metrics."
-    return "Ranked highly after combining risk, sentiment, and attention signals."
+    return "Ranked by risk, sentiment strength, uncertainty and article weight."
 
 
 def coverage_reason(source_count: int) -> str:
@@ -43,16 +43,18 @@ def add_driver_scores(df: pd.DataFrame) -> pd.DataFrame:
         return df.copy()
 
     scored = df.copy()
-    risk = pd.to_numeric(scored.get("risk_intensity", 0), errors="coerce").fillna(0)
-    sentiment_impact = pd.to_numeric(scored.get("sentiment_score", 0), errors="coerce").fillna(0).abs() * 100
-    uncertainty = pd.to_numeric(scored.get("uncertainty", 0), errors="coerce").fillna(0)
-    weight_score = normalized_weight_score(scored.get("agg_weight", pd.Series(0, index=scored.index)))
-    scored["driver_score"] = (
-        0.4 * risk
-        + 0.25 * sentiment_impact
-        + 0.2 * uncertainty
-        + 0.15 * weight_score
-    )
+    def numeric(field: str) -> pd.Series:
+        values = scored.get(field, pd.Series(0, index=scored.index))
+        return pd.to_numeric(values, errors="coerce").fillna(0)
+
+    points = pd.DataFrame({
+        "Risk": 0.4 * numeric("risk_intensity"),
+        "Sentiment": 25 * numeric("sentiment_score").abs(),
+        "Uncertainty": 0.2 * numeric("uncertainty"),
+        "Weight": 0.15 * normalized_weight_score(numeric("agg_weight")),
+    })
+    scored["driver_score"] = points.sum(axis=1)
+    scored["driver_points"] = points.to_dict("records")
     scored["driver_reason"] = scored.apply(driver_reason, axis=1)
     return scored
 
@@ -80,9 +82,10 @@ def collapse_articles_by_event(df: pd.DataFrame) -> pd.DataFrame:
     ]
     if "driver_score" in working:
         article_fields.append("driver_score")
+        if "driver_points" in working:
+            article_fields.extend(["driver_points", "driver_reason", "risk_evidence"])
         representatives["representative_driver_score"] = representatives["driver_score"]
-        scores = pd.to_numeric(working["driver_score"], errors="coerce").fillna(0)
-        representatives["driver_score"] = scores.groupby(working["event_id"]).max()
+        working["driver_score"] = pd.to_numeric(working["driver_score"], errors="coerce").fillna(0)
 
     details = working.reindex(columns=["event_id", *article_fields]).sort_values(
         "published_at", ascending=False, kind="stable"
@@ -95,13 +98,17 @@ def collapse_articles_by_event(df: pd.DataFrame) -> pd.DataFrame:
         names = split_multi_value(article["publisher"]) or split_multi_value(article["source"])
         publishers.setdefault(key, set()).update(names)
 
-    stored = pd.to_numeric(working.get("source_count", pd.Series(0, index=working.index)), errors="coerce")
-    fallback = stored.fillna(0).groupby(working["event_id"]).max().to_dict()
     representatives["event_articles"] = [articles[key] for key in representatives.index]
     representatives["event_article_count"] = representatives["event_articles"].map(len)
-    representatives["source_count"] = [
-        len(publishers.get(key, ())) or int(fallback[key]) for key in representatives.index
-    ]
+    representatives["source_count"] = [len(publishers[key]) for key in representatives.index]
+    if "driver_score" in working:
+        # Choose the newest report on a tie. Keep the highest-weight representative
+        # independent of the highest-impact report and trace each score to its inputs.
+        impact = representatives["event_articles"].map(lambda items: max(items, key=lambda a: a["driver_score"]))
+        representatives["impact_article"] = impact
+        representatives["driver_score"] = impact.map(lambda a: a["driver_score"])
+        if "driver_points" in working:
+            representatives["driver_reason"] = impact.map(lambda a: a["driver_reason"])
     return representatives.reset_index(drop=True)
 
 

@@ -1,4 +1,5 @@
 from html import escape
+from urllib.parse import quote, urlsplit
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -150,11 +151,34 @@ def apply_chart_theme(fig: go.Figure, theme_mode: str | None = None) -> None:
     )
 
 
+def article_url(url: object) -> str:
+    """Accept HTTP(S) article links only and encode Markdown delimiter characters."""
+    if not isinstance(url, str):
+        return ""
+    href = url.strip()
+    if any(ord(char) < 32 or char == "\\" for char in href):
+        return ""
+    try:
+        parsed = urlsplit(href)
+        if (parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username is not None
+                or any(c.isspace() for c in parsed.netloc)):
+            return ""
+        # Accessing the port also validates it.
+        if parsed.port == 0:
+            return ""
+    except ValueError:
+        return ""
+    return quote(href, safe=":/?#[]@!$&'*+,;=%~")
+
+
 def markdown_article_link(title: object, url: object) -> str:
-    """Render a title as a clickable Markdown link, falling back to plain text when no valid URL exists."""
-    label = str(title or "Untitled").replace("[", "\\[").replace("]", "\\]")
-    href = str(url or "").strip()
-    return f"[{label}]({href})" if href.startswith(("http://", "https://")) else label
+    """Keep feed headlines inside a single label, including when the URL is missing."""
+    label = " ".join(title.split()) if isinstance(title, str) else ""
+    label = escape(label or "Untitled", quote=False)
+    for char in "\\[]()*_!|~`":
+        label = label.replace(char, "\\" + char)
+    href = article_url(url)
+    return f"[{label}]({href})" if href else label
 
 
 def sentiment_badge_markdown(score: object, precision: int = 3) -> str:
