@@ -266,17 +266,6 @@ def count_bar_chart(counts: pd.Series, color: str, height: int = 300, top_n: int
     return fig
 
 
-def compact_subheader(text: str, size_rem: float = 1.15) -> None:
-    """Smaller, single-line subheader for side-by-side columns where the default
-    st.subheader font size can wrap onto two lines and break horizontal alignment."""
-    st.markdown(
-        f"<div style='font-size:{size_rem}rem; font-weight:700; white-space:nowrap; "
-        "overflow:hidden; text-overflow:ellipsis; margin:0 0 0.3rem 0;'>"
-        f"{text}</div>",
-        unsafe_allow_html=True,
-    )
-
-
 @st.cache_data(show_spinner=False, max_entries=4)
 def _cached_articles(source_mode: str, file_versions: tuple) -> pd.DataFrame:
     # Cache the immutable input only. Time windows and weights move on every rerun.

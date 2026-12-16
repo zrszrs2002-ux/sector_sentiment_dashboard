@@ -58,6 +58,12 @@ if metric == "attention":
     st.caption("24h uses within-day ranks. Longer windows use seven-day volume ranks or historical "
                "percentiles. Changes require the same method in both windows.")
 
+target_col, action_col = st.columns([2, 1], vertical_alignment="bottom")
+target = target_col.selectbox("Inspect sector", ranking["sector"].tolist(), key="inspect_target")
+if action_col.button("View evidence", key="inspect", icon=":material/arrow_forward:", width="stretch"):
+    st.session_state["inspect_request"] = (target, days)
+    st.switch_page("pages/3_Sector_Detail.py")
+
 rank_tab, heat_tab, radar_tab, table_tab = st.tabs(["Ranking", "Heatmap", "Radar overlay", "All scores"])
 with rank_tab:
     title = METRIC_LABELS[metric]

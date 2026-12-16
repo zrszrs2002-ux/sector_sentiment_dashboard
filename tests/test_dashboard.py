@@ -168,3 +168,35 @@ class DashboardTests(unittest.TestCase):
         app.selectbox[2].set_value(5).run()
         self.assertFalse(app.exception)
         self.assertTrue(any("Lower the minimum" in msg.value for msg in app.info))
+
+    def test_drilldown_preserves_sector_exact_window_and_event_evidence(self):
+        frame = pd.concat([self.frame] * 4, ignore_index=True)
+        frame["sector"] = ["Energy", "Energy", "Energy", "Technology"]
+        frame["title"] = ["Representative", "Reprint", "Earlier", "Unrelated"]
+        frame["published_at"] -= pd.to_timedelta([0, 1, 24, 0], unit="h")
+        frame["risk_intensity"] = [73, 97, 27, 16]
+        frame["risk_evidence"] = ["Matched evidence", "Other report", "Past risk", "Other sector"]
+        frame["sentiment_score"] = -0.5
+        with patch("src.ui_helpers.load_dashboard_history", return_value=frame), \
+                patch("streamlit.switch_page") as navigate:
+            app = self.page("2_Sector_Comparison.py", REAL_DATA_LABEL)
+            app.selectbox[0].set_value(1).run()
+            app.selectbox(key="inspect_target").set_value("Energy")
+            app.button(key="inspect").click().run()
+            navigate.assert_called_once_with("pages/3_Sector_Detail.py")
+            detail = AppTest.from_file(str(PROJECT_ROOT / "pages/3_Sector_Detail.py"))
+            detail.session_state["inspect_request"] = app.session_state["inspect_request"]
+            detail.run()
+            self.assertFalse(detail.exception)
+            self.assertEqual(detail.selectbox(key="detail_sector").value, "Energy")
+            self.assertTrue(any("Matched evidence" in x.value for x in detail.caption))
+            self.assertFalse(any("Other report" in x.value for x in detail.caption))
+            detail.button(key="open_reports").click().run()
+            navigate.assert_called_with("pages/4_Article_Explorer.py")
+            explorer = AppTest.from_file(str(PROJECT_ROOT / "pages/4_Article_Explorer.py"))
+            explorer.session_state["report_focus"] = detail.session_state["report_focus"]
+            explorer.run()
+            self.assertFalse(explorer.exception)
+            self.assertEqual(explorer.metric[0].value, "2")
+            explorer.button(key="clear_focus").click().run()
+            self.assertEqual(explorer.metric[0].value, "4")
