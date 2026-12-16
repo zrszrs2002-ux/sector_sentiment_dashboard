@@ -27,6 +27,7 @@ from src.config import (
     RISK_SEVERITY_WEIGHTS,
 )
 from src.keyword_signals import matched_signal_terms
+from src.paired_metrics import paired_comparison
 from src.preprocessing import write_csv_atomic
 from src.rss_sources import distinct_value_count
 from src.scoring import formula_values_from_record
@@ -64,7 +65,9 @@ def coverage_summary(df: pd.DataFrame) -> dict[str, int]:
         ),
         "sector_coverage_count": int(df.loc[df["sector"].isin(SECTORS), "sector"].nunique()) if "sector" in df else 0,
         "unmapped_article_count": int((~df["sector"].isin(SECTORS)).sum()) if "sector" in df else 0,
-        "duplicate_article_count": int(df["is_duplicate"].sum()) if "is_duplicate" in df else 0,
+        "duplicate_article_count": int(
+            df["is_duplicate"].astype(str).str.lower().isin(["true", "yes", "1", "1.0"]).sum()
+        ) if "is_duplicate" in df else 0,
         "time_parse_error_count": int(df["time_parse_error"].fillna("").astype(str).str.len().gt(0).sum()) if "time_parse_error" in df else 0,
         "processing_error_count": int(df["processing_error"].fillna("").astype(str).str.len().gt(0).sum()) if "processing_error" in df else 0,
     }
@@ -704,20 +707,23 @@ def calibration_report(
     probability_columns = ["p_negative", "p_neutral", "p_positive"]
     probabilities = sentiment_frame[probability_columns].apply(
         pd.to_numeric, errors="coerce"
-    ).fillna(0.0).clip(0.0, 1.0)
+    )
     row_sums = probabilities.sum(axis=1)
-    valid = row_sums.gt(0)
+    # Stored probabilities are rounded to three decimals, at most 0.0005 per class.
+    valid = (probabilities.ge(0) & probabilities.le(1)).all(axis=1) & np.isclose(
+        row_sums, 1.0, atol=0.0015, rtol=0
+    )
     probabilities = probabilities[valid].div(row_sums[valid], axis=0)
     evaluated = sentiment_frame.loc[valid].copy()
     if evaluated.empty:
-        return {"sample_count": 0, "brier_score": 0.0, "reliability": pd.DataFrame()}
+        return {"sample_count": 0, "brier_score": None, "ece": None, "reliability": pd.DataFrame()}
 
     true_labels = evaluated["normalized_true_sentiment"].tolist()
     predicted_labels = evaluated["normalized_finbert_prediction"].tolist()
-    probability_confidence = probabilities.max(axis=1)
-    confidences = pd.to_numeric(
-        evaluated["finbert_confidence"], errors="coerce"
-    ).fillna(probability_confidence).clip(0.0, 1.0)
+    confidences = pd.Series(
+        [probabilities.at[index, f"p_{label}"] for index, label in zip(evaluated.index, predicted_labels, strict=True)],
+        index=evaluated.index,
+    )
     correctness = pd.Series(
         [true == predicted for true, predicted in zip(true_labels, predicted_labels, strict=True)],
         index=evaluated.index,
@@ -749,10 +755,13 @@ def calibration_report(
                 "accuracy": float(correctness[mask].mean()),
             }
         )
+    reliability = pd.DataFrame(reliability_rows)
+    gaps = (reliability["mean_confidence"] - reliability["accuracy"]).abs()
     return {
         "sample_count": int(len(evaluated)),
         "brier_score": brier_score,
-        "reliability": pd.DataFrame(reliability_rows),
+        "ece": float(np.average(gaps, weights=reliability["count"])),
+        "reliability": reliability,
     }
 
 
@@ -827,7 +836,8 @@ def evaluate_model_annotations(
     reports: dict[str, dict[str, Any]] = {}
     comparison = pd.DataFrame()
     errors = pd.DataFrame(columns=SENTIMENT_ERROR_FIELDS)
-    calibration = {"sample_count": 0, "brier_score": 0.0, "reliability": pd.DataFrame()}
+    calibration = calibration_report(sentiment_frame)
+    paired = pd.DataFrame()
     if not sentiment_frame.empty:
         true_labels = sentiment_frame["normalized_true_sentiment"].tolist()
         predictions = {
@@ -842,7 +852,7 @@ def evaluate_model_annotations(
         comparison = pd.DataFrame(
             [report_comparison_row(model, report) for model, report in reports.items()]
         )
-        calibration = calibration_report(sentiment_frame)
+        paired = paired_comparison(sentiment_frame, predictions["Lexicon engine"], SENTIMENT_LABELS)
         errors = build_sentiment_errors(sentiment_frame)
         if error_output_path is not None:
             write_sentiment_errors(error_output_path, errors)
@@ -855,6 +865,7 @@ def evaluate_model_annotations(
         "sentiment_labelled_count": int(len(sentiment_frame)),
         "sentiment_reports": reports,
         "sentiment_comparison": comparison,
+        "paired_comparison": paired,
         "sector_mapping": {
             "sample_count": sector["sample_count"],
             "correct_count": sector["positive_count"],

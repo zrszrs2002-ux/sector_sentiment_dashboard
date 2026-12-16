@@ -1,6 +1,8 @@
 """Offline page checks: do not touch the collector, real caches or paid services."""
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
@@ -209,3 +211,14 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(explorer.metric[0].value, "2")
             explorer.button(key="clear_focus").click().run()
             self.assertEqual(explorer.metric[0].value, "4")
+
+    def test_evaluation_disables_resampling_when_existing_labels_cannot_be_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "annotation_blind.csv"
+            path.write_bytes(b"")
+            with patch("src.config.ANNOTATION_BLIND_PATH", path):
+                app = AppTest.from_file(str(PROJECT_ROOT / "pages/5_Evaluation.py"), default_timeout=20).run()
+                self.assertFalse(app.exception)
+                self.assertTrue(next(x for x in app.button if x.label.startswith("Generate ")).disabled)
+                self.assertTrue(any("resampling is unavailable" in x.value for x in app.warning))
+                self.assertEqual(path.read_bytes(), b"")

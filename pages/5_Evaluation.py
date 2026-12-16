@@ -34,6 +34,7 @@ from src.evaluation import (
     formula_sector_outputs,
     output_distribution,
 )
+from src.paired_metrics import RESAMPLES
 from src.sensitivity_analysis import (
     load_sensitivity_results,
     most_sensitive_components,
@@ -106,138 +107,139 @@ st.info(
     "six-dimension metric layer (sensitivity analysis and ablations) are implemented separately."
 )
 st.caption(f"Current data source: {source_mode}")
-st.caption("The classification evaluation above always reads the annotation files; the current data source only affects the data diagnostics section at the bottom of the page.")
+st.caption("Model results use the annotation batch, not the selected replay date. The diagnostics below use the selected news window.")
 
 st.subheader("Human Annotation Evaluation")
 st.caption(
     "Classification results use the saved prediction key, not a fresh model run. "
     "Legacy batches predate per-article engine tracking. Known lexicon fallbacks are excluded from new samples."
 )
-st.markdown("### Step 1: Get a Blind Annotation Sample")
-st.caption(
-    "Stratified sampling by sector × FinBERT sentiment only runs when you click the button; "
-    "page loads or interaction reruns never resample automatically."
-)
-
-
-sample_col1, sample_col2, sample_col3 = st.columns([0.9, 0.9, 1.4])
-sample_size = sample_col1.number_input(
-    "Sample size",
-    min_value=1,
-    max_value=5000,
-    value=ANNOTATION_SAMPLE_SIZE,
-    step=50,
-)
-sample_seed = sample_col2.number_input(
-    "Random seed",
-    min_value=0,
-    max_value=999999999,
-    value=ANNOTATION_SAMPLE_SEED,
-    step=1,
-)
-sample_col3.caption(
-    "The same article pool with the same size and seed will exactly reproduce the same "
-    "sample; the actual size, seed, and timestamp are written to annotation_meta.json "
-    "after generation."
-)
-
-existing_blind = pd.DataFrame()
-completed_cells = 0
-sample_metadata = read_annotation_metadata(ANNOTATION_META_PATH)
-if ANNOTATION_BLIND_PATH.exists():
-    try:
-        existing_blind = read_csv_file(ANNOTATION_BLIND_PATH)
-        completed_cells = completed_annotation_cells(existing_blind)
-    except (OSError, UnicodeDecodeError, pd.errors.ParserError) as exc:
-        st.warning(f"Failed to read the existing blind annotation file, so resampling is unavailable for now: {exc}")
-
-replacement_confirmed = True
-if completed_cells:
-    st.warning(
-        f"annotation_blind.csv currently has {completed_cells} filled-in labels. "
-        "Regenerating will replace this file and the private reconciliation key; the "
-        "existing safe-write mechanism keeps a backup first."
+with st.expander("Prepare a blind sample and annotation guide"):
+    st.markdown("### Step 1: Get a Blind Annotation Sample")
+    st.caption(
+        "Stratified sampling by sector × FinBERT sentiment only runs when you click the button; "
+        "page loads or interaction reruns never resample automatically."
     )
-    replacement_confirmed = st.checkbox(
-        f"I confirm I want to discard the {completed_cells} filled-in labels and resample",
-        key="confirm_annotation_resample",
+
+
+    sample_col1, sample_col2, sample_col3 = st.columns([0.9, 0.9, 1.4])
+    sample_size = sample_col1.number_input(
+        "Sample size",
+        min_value=1,
+        max_value=5000,
+        value=ANNOTATION_SAMPLE_SIZE,
+        step=50,
     )
-else:
-    st.caption("No labels have been filled in yet, so you can generate or refresh a blank blind sample directly.")
+    sample_seed = sample_col2.number_input(
+        "Random seed",
+        min_value=0,
+        max_value=999999999,
+        value=ANNOTATION_SAMPLE_SEED,
+        step=1,
+    )
+    sample_col3.caption(
+        "The same article pool with the same size and seed will exactly reproduce the same "
+        "sample; the actual size, seed, and timestamp are written to annotation_meta.json "
+        "after generation."
+    )
 
-if st.button(
-    f"Generate {int(sample_size)} blind samples",
-    type="primary",
-    disabled=not replacement_confirmed,
-):
-    try:
-        generated_blind, _ = generate_annotation_samples(
-            RAW_ARTICLES_PATH,
-            REAL_PROCESSED_ARTICLES_PATH,
-            ANNOTATION_BLIND_PATH.parent,
-            sample_size=int(sample_size),
-            seed=int(sample_seed),
-        )
-    except (FileNotFoundError, OSError, UnicodeDecodeError, ValueError, pd.errors.ParserError) as exc:
-        st.error(f"Failed to generate blind samples: {exc}")
-    else:
-        st.session_state["generated_annotation_blind"] = generated_blind
-        existing_blind = generated_blind
-        completed_cells = 0
-        sample_metadata = read_annotation_metadata(ANNOTATION_META_PATH)
-        st.success(
-            f"Generated {len(generated_blind)} blind samples and wrote them to annotation_key.csv and annotation_meta.json."
-        )
+    existing_blind = pd.DataFrame()
+    read_failed = False
+    completed_cells = 0
+    sample_metadata = read_annotation_metadata(ANNOTATION_META_PATH)
+    if ANNOTATION_BLIND_PATH.exists():
+        try:
+            existing_blind = read_csv_file(ANNOTATION_BLIND_PATH)
+            completed_cells = completed_annotation_cells(existing_blind)
+        except (OSError, ValueError) as exc:
+            read_failed = True
+            st.warning(f"Failed to read the existing blind annotation file, so resampling is unavailable for now: {exc}")
 
-session_blind = st.session_state.get("generated_annotation_blind")
-download_blind = session_blind if isinstance(session_blind, pd.DataFrame) else existing_blind
-
-download_col, guide_col = st.columns(2)
-with download_col:
-    if not download_blind.empty:
-        st.download_button(
-            "Download CSV to annotate",
-            data=csv_download_bytes(download_blind),
-            file_name="annotation_blind.csv",
-            mime="text/csv",
-            width="stretch",
+    replacement_confirmed = not read_failed
+    if completed_cells:
+        st.warning(
+            f"annotation_blind.csv currently has {completed_cells} filled-in labels. "
+            "Regenerating will replace this file and the private reconciliation key; the "
+            "existing safe-write mechanism keeps a backup first."
         )
-        if annotation_metadata_matches_blind(sample_metadata, download_blind):
-            st.caption(
-                "Current persisted sample: "
-                f"{sample_metadata['sample_size']} items · "
-                f"seed: {sample_metadata['seed']} · "
-                f"generated at: {sample_metadata['generated_at']}"
+        replacement_confirmed = st.checkbox(
+            f"I confirm I want to discard the {completed_cells} filled-in labels and resample",
+            key="confirm_annotation_resample",
+        )
+    elif not read_failed:
+        st.caption("No labels have been filled in yet, so you can generate or refresh a blank blind sample directly.")
+
+    if st.button(
+        f"Generate {int(sample_size)} blind samples",
+        type="primary",
+        disabled=not replacement_confirmed,
+    ):
+        try:
+            generated_blind, _ = generate_annotation_samples(
+                RAW_ARTICLES_PATH,
+                REAL_PROCESSED_ARTICLES_PATH,
+                ANNOTATION_BLIND_PATH.parent,
+                sample_size=int(sample_size),
+                seed=int(sample_seed),
+            )
+        except (OSError, ValueError) as exc:
+            st.error(f"Failed to generate blind samples: {exc}")
+        else:
+            existing_blind = generated_blind
+            completed_cells = 0
+            sample_metadata = read_annotation_metadata(ANNOTATION_META_PATH)
+            st.success(
+                f"Generated {len(generated_blind)} blind samples and wrote them to annotation_key.csv and annotation_meta.json."
+            )
+
+    download_blind = existing_blind
+
+    download_col, guide_col = st.columns(2)
+    with download_col:
+        if not download_blind.empty:
+            st.download_button(
+                "Download CSV to annotate",
+                data=csv_download_bytes(download_blind),
+                file_name="annotation_blind.csv",
+                mime="text/csv",
+                width="stretch",
+            )
+            if annotation_metadata_matches_blind(sample_metadata, download_blind):
+                st.caption(
+                    "Current persisted sample: "
+                    f"{sample_metadata['sample_size']} items · "
+                    f"seed: {sample_metadata['seed']} · "
+                    f"generated at: {sample_metadata['generated_at']}"
+                )
+            else:
+                st.warning(
+                    "The current blind annotation file is missing or failed reconciliation against "
+                    "annotation_meta.json; please regenerate the sample once you confirm you don't "
+                    "need to keep the existing labels."
+                )
+        else:
+            st.info("No blind samples yet; click the button above to generate them first.")
+    with guide_col:
+        if ANNOTATION_GUIDE_PATH.exists():
+            st.download_button(
+                "Download annotation guide",
+                data=ANNOTATION_GUIDE_PATH.read_bytes(),
+                file_name="annotation_guide.md",
+                mime="text/markdown",
+                width="stretch",
             )
         else:
-            st.warning(
-                "The current blind annotation file is missing or failed reconciliation against "
-                "annotation_meta.json; please regenerate the sample once you confirm you don't "
-                "need to keep the existing labels."
-            )
-    else:
-        st.info("No blind samples yet; click the button above to generate them first.")
-with guide_col:
-    if ANNOTATION_GUIDE_PATH.exists():
-        st.download_button(
-            "Download annotation guide",
-            data=ANNOTATION_GUIDE_PATH.read_bytes(),
-            file_name="annotation_guide.md",
-            mime="text/markdown",
-            width="stretch",
-        )
-    else:
-        st.warning("docs/annotation_guide.md was not found.")
-st.caption("annotation_key.csv is for backend reconciliation only, in keeping with the blind-annotation principle; the page does not offer a download for it.")
-st.markdown("### Step 2: Label Offline")
-st.markdown(
-    "- `label_sentiment`: only `positive`, `neutral`, or `negative`.\n"
-    "- `label_sector_ok`: `1` (correctly mapped) or `0` (incorrectly mapped); leave blank if unsure.\n"
-    "- `label_risk_categories`: one or more English risk labels separated by `;`; use `none` if there is no clear risk.\n"
-    "- `label_evidence_ok`: `1` or `0`; put borderline judgment calls and reasoning in `notes`."
-)
+            st.warning("docs/annotation_guide.md was not found.")
+    st.caption("annotation_key.csv is for backend reconciliation only, in keeping with the blind-annotation principle; the page does not offer a download for it.")
+    st.markdown("### Step 2: Label Offline")
+    st.markdown(
+        "- `label_sentiment`: only `positive`, `neutral`, or `negative`.\n"
+        "- `label_sector_ok`: `1` (correctly mapped) or `0` (incorrectly mapped); leave blank if unsure.\n"
+        "- `label_risk_categories`: one or more English risk labels separated by `;`; use `none` if there is no clear risk.\n"
+        "- `label_evidence_ok`: `1` or `0`; put borderline judgment calls and reasoning in `notes`."
+    )
 
-st.markdown("### Step 3: Upload and Results")
+st.markdown("### Evaluate a labeled batch")
 
 uploaded_file = st.file_uploader(
     "Upload a filled-in annotation_blind.csv (leave empty to read data/annotation/annotation_blind.csv)",
@@ -248,18 +250,18 @@ annotation_key = pd.DataFrame()
 if uploaded_file is not None:
     try:
         annotations = read_csv_file(uploaded_file, dtype=str)
-    except (OSError, UnicodeDecodeError, pd.errors.ParserError) as exc:
+    except (OSError, ValueError) as exc:
         st.error(f"Failed to read the annotation CSV: {exc}")
 elif ANNOTATION_BLIND_PATH.exists():
     try:
         annotations = read_csv_file(ANNOTATION_BLIND_PATH, dtype=str)
-    except (OSError, UnicodeDecodeError, pd.errors.ParserError) as exc:
+    except (OSError, ValueError) as exc:
         st.error(f"Failed to read the default blind annotation file: {exc}")
 
 if ANNOTATION_KEY_PATH.exists():
     try:
         annotation_key = read_csv_file(ANNOTATION_KEY_PATH)
-    except (OSError, UnicodeDecodeError, pd.errors.ParserError) as exc:
+    except (OSError, ValueError) as exc:
         st.error(f"Failed to read annotation_key: {exc}")
 
 if annotations.empty or annotation_key.empty:
@@ -290,12 +292,15 @@ else:
         if result["sentiment_labelled_count"] == 0:
             st.info("No valid sentiment labels have been filled in yet; once filled in, this will show the three-way comparison, confusion matrix, and calibration results.")
         else:
-            metric_a, metric_b, metric_c, metric_d = st.columns(4)
+            with st.container(key="coverage"):
+                metric_a, metric_b, metric_c, metric_d = st.columns(4)
             finbert_report = result["sentiment_reports"]["FinBERT"]
             metric_a.metric("Sentiment labels", result["sentiment_labelled_count"])
             metric_b.metric("FinBERT Accuracy", f"{finbert_report['accuracy']:.3f}")
             metric_c.metric("FinBERT Macro F1", f"{finbert_report['macro_f1']:.3f}")
-            metric_d.metric("Brier Score", f"{result['calibration']['brier_score']:.3f}")
+            calibration = result["calibration"]
+            brier = calibration["brier_score"]
+            metric_d.metric("Brier Score", "—" if brier is None else f"{brier:.3f}")
 
             st.markdown("**All-neutral baseline / Lexicon engine / FinBERT**")
             st.dataframe(
@@ -304,13 +309,28 @@ else:
                 hide_index=True,
             )
 
+            paired = result["paired_comparison"]
+            if not paired.empty:
+                with st.expander("How stable are the differences on this sample?"):
+                    st.caption(
+                        f"Saved FinBERT minus baseline · {RESAMPLES:,} paired bootstrap draws, "
+                        "preserving sector × predicted sentiment strata when available. "
+                        "The middle 95% describes sample variation, not held-out performance. "
+                        "Related news reports may be correlated."
+                    )
+                    st.dataframe(paired.rename(columns={
+                        "baseline": "Baseline", "metric": "Metric", "difference": "Difference",
+                        "p02_5": "2.5%", "p97_5": "97.5%",
+                    }).round(4), width="stretch", hide_index=True)
+
             engine = st.selectbox(
                 "Engine for confusion matrix and classification metrics",
                 options=list(result["sentiment_reports"]),
                 index=2,
             )
             selected_report = result["sentiment_reports"][engine]
-            left, right = st.columns([0.9, 1.1])
+            with st.container(key="charts"):
+                left, right = st.columns([0.9, 1.1])
             with left:
                 st.markdown("**Per-Class Metrics**")
                 st.dataframe(
@@ -322,8 +342,17 @@ else:
                 st.markdown(f"**{engine} 3\u00d73 Confusion Matrix**")
                 render_confusion_matrix(selected_report["confusion_matrix"])
 
-            reliability = result["calibration"]["reliability"]
+            reliability = calibration["reliability"]
+            st.markdown("**Saved FinBERT calibration**")
+            omitted = result["sentiment_labelled_count"] - calibration["sample_count"]
+            if omitted:
+                st.warning(f"Excluded {omitted} incomplete or invalid probability rows from calibration only.")
             if not reliability.empty:
+                st.caption(
+                    f"{calibration['sample_count']} valid rows · Expected calibration error {calibration['ece']:.3f}. "
+                    "This is the count-weighted absolute gap between predicted-class probability "
+                    "and accuracy across confidence bins."
+                )
                 render_reliability_curve(reliability)
                 st.dataframe(
                     reliability.round(4),
@@ -349,9 +378,9 @@ else:
             help=f"{result['sector_mapping']['sample_count']} valid labels",
         )
         evidence_metric.metric(
-            "Evidence Sentence Top-1 Match Rate",
+            "Evidence label acceptance" if uploaded_file is not None else "Evidence Sentence Top-1 Match Rate",
             evidence_value,
-            help=(
+            help=f"{result['evidence']['sample_count']} valid uploaded labels" if uploaded_file is not None else (
                 "For this batch, label_evidence_ok was auto-generated by matching the "
                 "evidence sentence the annotator picked independently against the model's "
                 "evidence sentence (mutually contains each other after normalization, or "
