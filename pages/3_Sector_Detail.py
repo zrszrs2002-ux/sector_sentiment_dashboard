@@ -4,9 +4,8 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from src.aggregation import sector_metrics
-from src.brief_builder import _select_snapshot_rows
 from src.config import METRIC_COLUMNS, METRIC_LABELS
-from src.daily_snapshots import load_sector_snapshots
+from src.daily_snapshots import load_sector_snapshots, sector_trend
 from src.ui_helpers import (
     apply_chart_theme,
     apply_radar_theme,
@@ -25,9 +24,9 @@ def split_values(series: pd.Series) -> pd.Series:
     return pd.Series(values)
 
 
-def metric_table_from_row(row: pd.Series, value_label: str) -> list[dict[str, float | str]]:
+def metric_table_from_row(row: pd.Series, value_label: str) -> list[dict[str, float | str | None]]:
     return [
-        {"Metric": METRIC_LABELS[column], value_label: round(float(row.get(column, 0) or 0), 1)}
+        {"Metric": METRIC_LABELS[column], value_label: round(float(row[column]), 1) if pd.notna(row[column]) else None}
         for column in METRIC_COLUMNS
     ]
 
@@ -99,24 +98,18 @@ st.plotly_chart(fig, width="stretch", theme=None)
 
 st.subheader("Sector Trend")
 trend_days = st.radio("Trend window", [7, 30], index=1, horizontal=True)
-snapshot_df = load_sector_snapshots(source_mode)
-snapshot_trend = snapshot_df[snapshot_df["sector"].astype(str).eq(str(selected_sector))].copy()
-if not snapshot_trend.empty:
-    snapshot_trend["snapshot_date"] = pd.to_datetime(snapshot_trend["snapshot_date"], errors="coerce").dt.date
-    snapshot_trend = snapshot_trend.dropna(subset=["snapshot_date"]).sort_values("snapshot_date")
-    snapshot_trend = snapshot_trend[snapshot_trend["snapshot_date"] <= pd.Timestamp(df.attrs["as_of"]).date()]
-    snapshot_trend = _select_snapshot_rows(snapshot_trend, ["snapshot_date"]).sort_values("snapshot_date")
-if not snapshot_trend.empty:
-    max_snapshot_date = snapshot_trend["snapshot_date"].max()
-    min_snapshot_date = (pd.Timestamp(max_snapshot_date) - pd.Timedelta(days=trend_days - 1)).date()
-    snapshot_trend = snapshot_trend[snapshot_trend["snapshot_date"] >= min_snapshot_date]
-    revisions = snapshot_trend["pipeline_revision"].unique()
-    st.caption("One snapshot per day · pipeline: " + " / ".join(revisions)
-               + ". Different revisions are not directly comparable.")
-
-snapshot_day_count = int(snapshot_trend["snapshot_date"].nunique()) if not snapshot_trend.empty else 0
+snapshot_trend = sector_trend(
+    load_sector_snapshots(source_mode), selected_sector, pd.Timestamp(df.attrs["as_of"]), trend_days
+)
+snapshot_day_count = len(snapshot_trend)
+if snapshot_day_count:
+    revisions = " / ".join(snapshot_trend["pipeline_revision"].unique())
+    st.caption(
+        f"{snapshot_day_count} of {trend_days} UTC days covered · Latest: {snapshot_trend.snapshot_date.max()} "
+        f"· Pipeline: {revisions}. Lines stop at missing days and revision changes."
+    )
 if snapshot_day_count < 2:
-    st.info(f"{snapshot_day_count} day(s) of snapshots collected so far; the trend chart needs at least 2 days of data")
+    st.info(f"{snapshot_day_count} day(s) of snapshots in this window; the trend chart needs at least 2 days of data")
     if snapshot_day_count:
         latest_snapshot = snapshot_trend.sort_values("snapshot_date").iloc[-1]
         st.dataframe(
@@ -140,7 +133,7 @@ else:
         x="snapshot_date_label",
         y=metric_display_columns,
         markers=True,
-        line_group="pipeline_revision",
+        line_group="segment",
         hover_data=["pipeline_revision"],
         title="Six-Dimension Trend from Daily Aggregated Snapshots",
     )

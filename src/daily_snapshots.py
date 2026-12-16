@@ -272,7 +272,7 @@ def load_sector_snapshots(
         df = df[df["formula_version"].astype(str).eq(str(formula_version))]
     df["snapshot_date"] = pd.to_datetime(df["snapshot_date"], errors="coerce").dt.date
     for column in ["article_count", "attention_volume", *METRIC_COLUMNS]:
-        df[column] = pd.to_numeric(df[column], errors="coerce").fillna(0)
+        df[column] = pd.to_numeric(df[column], errors="coerce")
     return df
 
 
@@ -295,3 +295,59 @@ def load_market_snapshots(
     for column in ["article_count", "event_count_24h", "publisher_count_24h", *METRIC_COLUMNS]:
         df[column] = pd.to_numeric(df[column], errors="coerce")
     return df
+
+
+def select_snapshot_rows(rows: pd.DataFrame, key_columns: list[str]) -> pd.DataFrame:
+    """Select one row per key, preferring the active pipeline then the latest timestamp."""
+    if rows.empty:
+        return rows.copy()
+    selected = rows.copy()
+    pipeline_values = (
+        selected["pipeline_revision"]
+        if "pipeline_revision" in selected
+        else pd.Series("", index=selected.index, dtype="object")
+    )
+    timestamp_values = (
+        selected["snapshot_timestamp"]
+        if "snapshot_timestamp" in selected
+        else pd.Series("", index=selected.index, dtype="object")
+    )
+    selected["_preferred_pipeline"] = (
+        pipeline_values.fillna("").astype(str).eq(PIPELINE_REVISION).astype(int)
+    )
+    selected["_snapshot_order"] = pd.to_datetime(
+        timestamp_values, utc=True, errors="coerce", format="mixed"
+    )
+    selected = selected.sort_values(
+        ["_preferred_pipeline", "_snapshot_order"],
+        kind="stable",
+        na_position="first",
+    )
+    if key_columns:
+        selected = selected.drop_duplicates(key_columns, keep="last")
+    else:
+        selected = selected.tail(1)
+    return selected.drop(columns=["_preferred_pipeline", "_snapshot_order"])
+
+
+def sector_trend(rows: pd.DataFrame, sector: str, end: pd.Timestamp, days: int) -> pd.DataFrame:
+    """Keep one eligible observation per UTC date and never bridge gaps or rule changes."""
+    frame = rows[rows["sector"].eq(sector)].copy()
+    if frame.empty:
+        return frame
+    dates = pd.to_datetime(frame["snapshot_date"], utc=True, errors="coerce").dt.normalize()
+    recorded = pd.to_datetime(frame["snapshot_timestamp"], utc=True, errors="coerce", format="mixed")
+    # Demo snapshots can be generated much later than their simulated window.
+    # Legacy snapshots lack a window end; use their actual recording time.
+    if "window_end" in frame:
+        cutoff = pd.to_datetime(frame["window_end"], utc=True, errors="coerce", format="mixed")
+        recorded = cutoff.fillna(recorded)
+    start = end.normalize() - pd.Timedelta(days=days - 1)
+    eligible = dates.between(start, end) & recorded.le(end)
+    frame["snapshot_date"] = dates.dt.date
+    frame = select_snapshot_rows(frame[eligible], ["snapshot_date"]).sort_values("snapshot_date")
+    frame = frame.loc[frame["article_count"].gt(0)].copy()
+    gap = pd.to_datetime(frame["snapshot_date"]).diff().ne(pd.Timedelta(days=1))
+    changed = frame["pipeline_revision"].ne(frame["pipeline_revision"].shift())
+    frame["segment"] = (gap | changed).cumsum()
+    return frame
