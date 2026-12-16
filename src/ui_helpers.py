@@ -10,6 +10,7 @@ from src.config import (
     DATA_DIR, DEMO_PROCESSED_ARTICLES_PATH, METRIC_COLUMNS, METRIC_LABELS,
     REAL_PROCESSED_ARTICLES_PATH, WORKING_SET_DAYS,
 )
+from src.model_replay import REPLAY_PATH, verified_view
 from src.data_loader import (
     DEMO_DATA_LABEL, REAL_DATA_LABEL, analysis_window, collection_cutoffs,
     filter_working_set, load_articles, replay_time,
@@ -241,7 +242,7 @@ def sector_balance_chart(sectors: pd.DataFrame) -> go.Figure:
     covered["spread"] = covered["optimism"] - covered["fear"]
     covered = covered.sort_values("spread", ascending=False, kind="stable")
     spread = covered["spread"]
-    span = max(10, spread.abs().max() * 1.32)
+    span = max(10, spread.abs().max() * 1.55)
     fig = go.Figure(go.Bar(
         x=spread, y=covered["sector"], orientation="h",
         marker_color=["#239F91" if x >= 0 else "#E57455" for x in spread],
@@ -291,14 +292,19 @@ def count_bar_chart(counts: pd.Series, color: str, height: int = 300, top_n: int
 
 
 @st.cache_data(show_spinner=False, max_entries=4)
-def _cached_articles(source_mode: str, file_versions: tuple) -> pd.DataFrame:
+def _cached_articles(source_mode: str, file_versions: tuple, use_model: bool) -> pd.DataFrame:
     # Cache the immutable input only. Time windows and weights move on every rerun.
-    return load_articles(source_mode=source_mode, load_all_history=True)
+    frame = load_articles(source_mode=source_mode, load_all_history=True)
+    return verified_view(frame) if use_model else frame
 
 
 def load_dashboard_history(source_mode: str) -> pd.DataFrame:
     paths = ([REAL_PROCESSED_ARTICLES_PATH] if source_mode == REAL_DATA_LABEL
              else [DEMO_PROCESSED_ARTICLES_PATH, DATA_DIR / "demo_articles.csv"])
+    use_model = (source_mode == REAL_DATA_LABEL and REPLAY_PATH.is_file() and
+                 st.session_state.get("score_view", "FinBERT") == "FinBERT")
+    if use_model:
+        paths.append(REPLAY_PATH)
     versions = []
     for path in paths:
         try:
@@ -306,7 +312,7 @@ def load_dashboard_history(source_mode: str) -> pd.DataFrame:
             versions.append((str(path), stat.st_mtime_ns, stat.st_size))
         except OSError:
             versions.append((str(path), None, None))
-    return _cached_articles(source_mode, tuple(versions))
+    return _cached_articles(source_mode, tuple(versions), use_model)
 
 
 def render_cutoff_selector(source_mode: str) -> None:

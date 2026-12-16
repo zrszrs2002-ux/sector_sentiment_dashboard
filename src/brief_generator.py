@@ -12,6 +12,7 @@ from src.config import (
 )
 from src.data_loader import DEMO_DATA_LABEL, REAL_DATA_LABEL, load_articles, replay_time
 from src.llm_summary import generate_llm_brief
+from src.model_replay import REPLAY_PATH, verified_view
 
 
 def _local_now() -> datetime:
@@ -114,17 +115,19 @@ def _atomic_write_text(path: Path, text: str) -> None:
             temp_path.unlink()
 
 
-def generate_daily_brief(source_mode: str = REAL_DATA_LABEL, force: bool = False) -> dict[str, str]:
+def generate_daily_brief(
+    source_mode: str = REAL_DATA_LABEL, force: bool = False, *, primary_only: bool = False,
+) -> dict[str, str]:
     path = _brief_path(source_mode)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         with FileLock(str(path) + ".lock", timeout=0):
-            return _generate_daily_brief(source_mode, force)
+            return _generate_daily_brief(source_mode, force, primary_only=primary_only)
     except Timeout:
         return {"status": "skipped", "message": "Brief generation already in progress."}
 
 
-def _generate_daily_brief(source_mode: str, force: bool) -> dict[str, str]:
+def _generate_daily_brief(source_mode: str, force: bool, *, primary_only: bool = False) -> dict[str, str]:
     now_local = _local_now()
     brief_date = now_local.date().isoformat()
     scheduled_time = now_local.replace(hour=BRIEF_GENERATION_HOUR_LOCAL, minute=0, second=0, microsecond=0)
@@ -149,11 +152,13 @@ def _generate_daily_brief(source_mode: str, force: bool) -> dict[str, str]:
         print(message)
         return {"status": "skipped", "message": message}
 
+    if source_mode == REAL_DATA_LABEL and REPLAY_PATH.is_file():
+        df = verified_view(df)
     end = replay_time(df) if source_mode == DEMO_DATA_LABEL else now_local.astimezone(UTC)
     payload = build_brief_payload(df, source_mode, generated_at=end)
     if not payload["coverage"]["article_count"]:
         return {"status": "skipped", "message": "No usable news in the brief window. Previous brief preserved."}
-    result = generate_llm_brief(payload)
+    result = generate_llm_brief(payload, primary_only=primary_only)
     metadata = {
         "brief_date": brief_date,
         "generated_at": now_local.astimezone(UTC).isoformat(timespec="seconds"),
@@ -162,6 +167,7 @@ def _generate_daily_brief(source_mode: str, force: bool) -> dict[str, str]:
         "data_window_end": payload["data_window"]["end"],
         "data_snapshot_id": payload["snapshot_id"],
         "summary_source": result.get("source", "Rule template"),
+        "scoring_view": df.attrs.get("scoring_view", "archive"),
         "data_source": source_mode,
         "pipeline_revision": PIPELINE_REVISION,
         "formula_version": ACTIVE_FORMULA_VERSION,

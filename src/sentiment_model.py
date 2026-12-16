@@ -21,6 +21,7 @@ from src.config import (
     FINBERT_MAX_LENGTH,
     FINBERT_MODEL_NAME,
     FINBERT_REVISION,
+    PROJECT_ROOT,
     SENTIMENT_DEVICE,
     SENTIMENT_ENGINE,
     get_finbert_batch_size,
@@ -56,7 +57,10 @@ class ArticleSentiment:
 
     @property
     def engine(self) -> str:
-        return self.sentence_results[0].engine if self.sentence_results else "unknown"
+        engines = {s.engine for s in self.sentence_results}
+        if not engines:
+            return "unknown"
+        return next(iter(engines)) if len(engines) == 1 else "mixed"
 
 
 @dataclass
@@ -106,6 +110,8 @@ def build_label_to_index(id2label: dict[Any, Any]) -> dict[str, int]:
         if normalized_label in EXPECTED_FINBERT_LABELS:
             label_to_index[normalized_label] = int(index)
 
+    if len(id2label) != 3 or set(label_to_index.values()) != {0, 1, 2}:
+        raise ValueError("FinBERT requires exactly three distinct logits indexed 0, 1, 2.")
     missing_labels = EXPECTED_FINBERT_LABELS - set(label_to_index)
     if missing_labels:
         raise ValueError(f"FinBERT label mapping is missing: {sorted(missing_labels)}; id2label={id2label}")
@@ -150,6 +156,10 @@ def pretrained_kwargs(local_files_only: bool) -> dict[str, Any]:
 
 
 def load_pretrained_pair(auto_tokenizer: Any, auto_model: Any, local_files_only: bool) -> tuple[Any, Any]:
+    local = PROJECT_ROOT / ".venv" / "finbert" / FINBERT_REVISION
+    if (local / "pytorch_model.bin").is_file() or (local / "model.safetensors").is_file():
+        return (auto_tokenizer.from_pretrained(local, local_files_only=True),
+                auto_model.from_pretrained(local, local_files_only=True))
     kwargs = pretrained_kwargs(local_files_only)
     tokenizer = auto_tokenizer.from_pretrained(FINBERT_MODEL_NAME, **kwargs)
     model = auto_model.from_pretrained(FINBERT_MODEL_NAME, **kwargs)
@@ -296,37 +306,51 @@ def sentence_sentiment_from_probabilities(sentence: str, probabilities: list[flo
     )
 
 
+def _predict_batch(resources: FinbertResources, sentences: list[str]) -> list[SentenceSentiment]:
+    inputs = resources.tokenizer(
+        sentences, return_tensors="pt", padding=True, truncation=True, max_length=FINBERT_MAX_LENGTH,
+    )
+    inputs = {key: value.to(resources.device) for key, value in inputs.items()}
+    with resources.torch_module.inference_mode():
+        logits = resources.model(**inputs).logits
+        probabilities = resources.torch_module.softmax(logits, dim=1).cpu().tolist()
+    if any(len(row) != 3 or not all(math.isfinite(p) for p in row) for row in probabilities):
+        raise ValueError("Invalid FinBERT output")
+    return [
+        sentence_sentiment_from_probabilities(sentence, row, resources.label_to_index)
+        for sentence, row in zip(sentences, probabilities, strict=True)
+    ]
+
+
+def _recover_batch(resources: FinbertResources, batch: list[str]) -> list[SentenceSentiment]:
+    try:
+        return _predict_batch(resources, batch)
+    except Exception as exc:
+        # Retry smaller batches only on memory pressure, after leaving the
+        # exception scope so the old tensors can be released.
+        if len(batch) == 1 or not (isinstance(exc, MemoryError) or "out of memory" in str(exc).lower()):
+            notice_finbert_fallback_once(f"FinBERT batch failed ({type(exc).__name__}); using lexicon for this batch.")
+            return score_sentences_lexicon(batch)
+    mid = len(batch) // 2
+    return _recover_batch(resources, batch[:mid]) + _recover_batch(resources, batch[mid:])
+
+
 def score_sentences_finbert(sentences: list[str]) -> list[SentenceSentiment] | None:
+    if not sentences:
+        return []
     resources = load_finbert_resources()
     if not resources.available:
         notice_finbert_fallback_once(resources.status_message)
         return None
 
-    results: list[SentenceSentiment] = []
-    try:
-        batch_size = get_finbert_batch_size()
-        for start in range(0, len(sentences), batch_size):
-            batch_sentences = [str(sentence or "") for sentence in sentences[start : start + batch_size]]
-            inputs = resources.tokenizer(
-                batch_sentences,
-                return_tensors="pt",
-                padding=True,
-                truncation=True,
-                max_length=FINBERT_MAX_LENGTH,
-            )
-            inputs = {key: value.to(resources.device) for key, value in inputs.items()}
-            with resources.torch_module.no_grad():
-                outputs = resources.model(**inputs)
-                batch_probabilities = resources.torch_module.softmax(outputs.logits, dim=1).detach().cpu().tolist()
-            results.extend(
-                sentence_sentiment_from_probabilities(sentence, probabilities, resources.label_to_index)
-                for sentence, probabilities in zip(batch_sentences, batch_probabilities, strict=True)
-            )
-    except Exception as exc:  # noqa: BLE001 - a batch inference failure falls back to the lexicon model
-        notice_finbert_fallback_once(f"FinBERT inference failed ({exc}); fell back to the lexicon sentiment model.")
-        return None
-
-    return results
+    # Exact reuse only; case, punctuation and input order are restored verbatim.
+    unique = sorted(dict.fromkeys(sentences), key=len)
+    results = {}
+    size = get_finbert_batch_size()
+    for start in range(0, len(unique), size):
+        batch = unique[start:start + size]
+        results.update(zip(batch, _recover_batch(resources, batch), strict=True))
+    return [results[sentence] for sentence in sentences]
 
 
 def score_sentence_lexicon(sentence: str) -> SentenceSentiment:

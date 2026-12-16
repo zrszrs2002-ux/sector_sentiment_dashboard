@@ -13,6 +13,7 @@ from src.config import (
     LLM_MODEL_BRIEF_CANDIDATES,
     LLM_TIMEOUT_SECONDS,
     METRIC_LABELS,
+    PROJECT_ROOT,
 )
 
 
@@ -226,10 +227,9 @@ def _error_code(exc: Exception) -> str:
 
 def _short_error(exc: Exception) -> str:
     status = getattr(exc, "status_code", None)
-    code = _error_code(exc)
-    message = re.sub(r"\s+", " ", str(exc)).strip()
-    details = [f"HTTP {status}" if status else "", code, message]
-    return " / ".join(part for part in details if part)[:240]
+    # Provider messages can include fragments of credentials. Never put those
+    # messages in the console or the Markdown brief's public metadata.
+    return f"HTTP {status}" if isinstance(status, int) else type(exc).__name__
 
 
 def _classify_candidate_error(exc: Exception) -> tuple[str, bool]:
@@ -260,22 +260,31 @@ def _selection_log(reference: str, events: list[str], final_reason: str) -> str:
     return "; ".join([reference, *events, final_reason])
 
 
-def _attempt_brief_models(client: Any, input_text: str) -> dict[str, Any]:
-    reference = _models_list_reference(client)
+def _attempt_brief_models(client: Any, input_text: str, *, primary_only: bool = False) -> dict[str, Any]:
+    reference = "Primary model only" if primary_only else _models_list_reference(client)
     events: list[str] = []
     last_error: Exception | None = None
 
-    for candidate_index, model_id in enumerate(LLM_MODEL_BRIEF_CANDIDATES):
+    candidates = LLM_MODEL_BRIEF_CANDIDATES[:1] if primary_only else LLM_MODEL_BRIEF_CANDIDATES
+    for candidate_index, model_id in enumerate(candidates):
         attempt = 1
         retried_first_rate_limit = False
         while True:
             try:
                 response = client.responses.create(
                     model=model_id,
-                    max_output_tokens=4600,
+                    max_output_tokens=6500,
                     instructions=_system_prompt(),
                     input=input_text,
+                    **({"reasoning": {"effort": "low"}} if model_id == "gpt-6-luna" else {}),
                 )
+                if primary_only:
+                    actual = str(response.model)
+                    if response.status != "completed" or not (
+                        actual == model_id or re.fullmatch(re.escape(model_id) + r"-\d{4}-\d{2}-\d{2}", actual)
+                    ):
+                        raise ValueError("Unexpected model or incomplete response")
+                    model_id = actual
                 event = f"Attempt {model_id} #{attempt}: success"
                 events.append(event)
                 print(event)
@@ -307,11 +316,15 @@ def _attempt_brief_models(client: Any, input_text: str) -> dict[str, Any]:
                 if can_switch or retried_first_rate_limit:
                     break
 
+                if primary_only:
+                    raise ValueError(f"{model_id} failed ({category}, {_short_error(exc)}).") from None
                 reason = f"Final choice: rule template -- {model_id} raised an error unsuitable for switching candidates"
                 log = _selection_log(reference, events, reason)
                 print(reason)
                 return {"response": None, "model_id": "", "log": log, "error": _short_error(exc)}
 
+    if primary_only:
+        raise ValueError(f"{candidates[0]} failed ({_short_error(last_error)}). No fallback requested.")
     reason = "Final choice: rule template -- all candidate models failed"
     log = _selection_log(reference, events, reason)
     print(reason)
@@ -367,8 +380,23 @@ def _enforce_llm_paragraph_density(content: str) -> str:
     return "\n\n".join(blocks)
 
 
-def generate_llm_brief(payload: dict[str, Any]) -> dict[str, str]:
+def _brief_credentials() -> tuple[str, str | None]:
+    """Read the project's key at call time, without importing unrelated .env secrets."""
+    if "OPENAI_API_KEY" in os.environ:
+        return os.environ["OPENAI_API_KEY"].strip(), None
+    path = PROJECT_ROOT / ".env"
+    if not path.is_file():
+        return "", None
+    from dotenv import dotenv_values
+    values = dotenv_values(path, encoding="utf-8-sig", interpolate=False)
+    proxy = values.get("AI_PROXY_URL") or values.get("HTTPS_PROXY") or None
+    return (values.get("OPENAI_API_KEY") or "").strip(), proxy
+
+
+def generate_llm_brief(payload: dict[str, Any], *, primary_only: bool = False) -> dict[str, str]:
     if not LLM_ENABLED:
+        if primary_only:
+            raise ValueError("LLM briefing is disabled.")
         log = "No model request made; final choice: rule template -- LLM_ENABLED=False"
         print(log)
         return {
@@ -379,8 +407,10 @@ def generate_llm_brief(payload: dict[str, Any]) -> dict[str, str]:
             "model_selection_log": log,
         }
 
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    api_key, proxy = _brief_credentials()
     if not api_key:
+        if primary_only:
+            raise ValueError("Set OPENAI_API_KEY in the project .env or environment.")
         log = "No model request made; final choice: rule template -- OPENAI_API_KEY not detected"
         print(log)
         return {
@@ -392,8 +422,10 @@ def generate_llm_brief(payload: dict[str, Any]) -> dict[str, str]:
         }
 
     try:
-        from openai import OpenAI
+        from openai import DefaultHttpxClient, OpenAI
     except ImportError as exc:
+        if primary_only:
+            raise ValueError("The OpenAI SDK is unavailable.") from None
         log = f"No model request made; final choice: rule template -- OpenAI SDK unavailable ({_short_error(exc)})"
         print(log)
         return {
@@ -405,13 +437,16 @@ def generate_llm_brief(payload: dict[str, Any]) -> dict[str, str]:
         }
 
     try:
-        client = OpenAI(api_key=api_key, timeout=LLM_TIMEOUT_SECONDS)
-        attempt_result = _attempt_brief_models(
-            client,
-            "Generate the daily market brief using only the following JSON data. "
-            f"The disclaimer must be appended verbatim at the end: {DISCLAIMER}\n\n"
-            f"{json.dumps(payload, ensure_ascii=False, default=str)}",
-        )
+        transport = DefaultHttpxClient(proxy=proxy) if proxy else None
+        with OpenAI(api_key=api_key, timeout=LLM_TIMEOUT_SECONDS, http_client=transport,
+                    max_retries=0 if primary_only else 2) as client:
+            attempt_result = _attempt_brief_models(
+                client,
+                "Generate the daily market brief using only the following JSON data. "
+                f"The disclaimer must be appended verbatim at the end: {DISCLAIMER}\n\n"
+                f"{json.dumps(payload, ensure_ascii=False, default=str)}",
+                primary_only=primary_only,
+            )
         response = attempt_result["response"]
         model_id = str(attempt_result["model_id"])
         selection_log = str(attempt_result["log"])
@@ -437,6 +472,10 @@ def generate_llm_brief(payload: dict[str, Any]) -> dict[str, str]:
             "model_selection_log": selection_log,
         }
     except Exception as exc:  # noqa: BLE001 - external API must never break the pipeline
+        if primary_only:
+            if isinstance(exc, ValueError) and str(exc).startswith(LLM_MODEL_BRIEF_CANDIDATES[0] + " failed"):
+                raise
+            raise ValueError(f"Brief generation failed ({_short_error(exc)}); previous brief preserved.") from None
         log = locals().get("selection_log", "")
         if log:
             log = f"{log}; final choice: rule template -- failed to process model output ({_short_error(exc)})"
