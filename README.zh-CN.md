@@ -55,7 +55,7 @@ RSS 源通常只提供最近几天的内容。要形成 30 天趋势，采集器
 - `agg_weight`：`time_weight * relevance_weight * dedup_factor * source_weight`。文件记录采集时的权重；看板、快照和简报按分析时点重新计算时间衰减 `exp(-文章年龄小时数 / 72)`，不回写历史权重。
 - `source_weight`：来自 `rss_sources.json` 的来源质量先验。主要的直接来源通常取 `1.0`，聚合平台和较小来源取 `0.8-0.95`。跨订阅源合并重复文章时保留最大值。这些权重仍有待用人工标注进行校准。
 - `publisher`：RSS 条目中的实际发布方，缺失时回退为订阅源名称。这样，Google News 这类聚合源在条件允许时也能保留原始发布方。
-- `event_id`：事件簇 ID，等于簇内 `agg_weight` 最高的代表文章的 `article_id`。没有与其他文章聚成一簇的文章使用自身的 `article_id`。
+- `event_id`：建簇时使用权重最高的代表文章 ID。增量刷新时，成员不变的事件不会因权重变化而更换 ID；页面按当前权重独立选择代表文章。
 - `source_count`：事件簇中不同 `publisher` 的数量。同一 `event_id` 下的所有文章共享这个值。
 - `body_text`：由 Trafilatura 提取的全文，仅用于模型分析和离线评估，从不在界面上展示。
 - `content_level`：取值为 `summary` 或 `fulltext`，用于第二轮迭代中比较基于摘要和基于全文的信号。

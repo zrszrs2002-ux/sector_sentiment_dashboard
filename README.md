@@ -55,7 +55,7 @@ RSS feeds usually expose only the most recent few days. A 30-day trend requires 
 - `agg_weight`: `time_weight * relevance_weight * dedup_factor * source_weight`. The file stores collection-time weights. The dashboard, snapshots and briefs recompute time decay as `exp(-(cutoff - publication) / 72 hours)` without overwriting the archive.
 - `source_weight`: source-quality prior from `rss_sources.json`. Major direct sources usually use `1.0`, while aggregators and smaller sources use `0.8-0.95`. When duplicate articles are merged across feeds, the maximum value is retained. These weights remain subject to calibration against human annotations.
 - `publisher`: actual publisher from the RSS entry, falling back to the feed name when absent. This allows aggregator feeds such as Google News to preserve the original publisher where available.
-- `event_id`: event-cluster ID, equal to the `article_id` of the representative article with the highest `agg_weight`. An article that is not clustered with another article uses its own `article_id`.
+- `event_id`: at cluster creation the ID comes from the highest-weight representative. Incremental refreshes preserve IDs for unchanged groups even when weights change. The displayed representative is selected independently using current weights.
 - `source_count`: number of distinct `publisher` values in an event cluster. All articles with the same `event_id` share the same value.
 - `body_text`: full text extracted by Trafilatura, used only for model analysis and offline evaluation and never displayed in the UI.
 - `content_level`: either `summary` or `fulltext`, used during the second sprint to compare summary-based and full-text signals.
