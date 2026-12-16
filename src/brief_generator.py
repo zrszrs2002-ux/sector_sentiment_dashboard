@@ -114,17 +114,19 @@ def _atomic_write_text(path: Path, text: str) -> None:
             temp_path.unlink()
 
 
-def generate_daily_brief(source_mode: str = REAL_DATA_LABEL, force: bool = False) -> dict[str, str]:
+def generate_daily_brief(
+    source_mode: str = REAL_DATA_LABEL, force: bool = False, *, primary_only: bool = False,
+) -> dict[str, str]:
     path = _brief_path(source_mode)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         with FileLock(str(path) + ".lock", timeout=0):
-            return _generate_daily_brief(source_mode, force)
+            return _generate_daily_brief(source_mode, force, primary_only=primary_only)
     except Timeout:
         return {"status": "skipped", "message": "Brief generation already in progress."}
 
 
-def _generate_daily_brief(source_mode: str, force: bool) -> dict[str, str]:
+def _generate_daily_brief(source_mode: str, force: bool, *, primary_only: bool = False) -> dict[str, str]:
     now_local = _local_now()
     brief_date = now_local.date().isoformat()
     scheduled_time = now_local.replace(hour=BRIEF_GENERATION_HOUR_LOCAL, minute=0, second=0, microsecond=0)
@@ -153,7 +155,7 @@ def _generate_daily_brief(source_mode: str, force: bool) -> dict[str, str]:
     payload = build_brief_payload(df, source_mode, generated_at=end)
     if not payload["coverage"]["article_count"]:
         return {"status": "skipped", "message": "No usable news in the brief window. Previous brief preserved."}
-    result = generate_llm_brief(payload)
+    result = generate_llm_brief(payload, primary_only=primary_only)
     metadata = {
         "brief_date": brief_date,
         "generated_at": now_local.astimezone(UTC).isoformat(timespec="seconds"),

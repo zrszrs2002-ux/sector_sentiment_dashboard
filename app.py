@@ -93,8 +93,8 @@ if st.session_state.get("confirm_force_brief"):
     if st.session_state.get("replay_as_of"):
         st.sidebar.info("Regeneration uses current news, not the selected historical cutoff.")
     st.sidebar.warning(
-        "Confirming will bypass the daily gate and call the brief generation pipeline; "
-        "if OPENAI_API_KEY is available this may incur API costs."
+        f"Generate with {LLM_MODEL_BRIEF_CANDIDATES[0]} only? This may incur API costs. "
+        "If it fails, the previous brief will be preserved."
     )
     demo_pin = get_demo_pin()
     pin_matches = True
@@ -110,6 +110,7 @@ if st.session_state.get("confirm_force_brief"):
                     result = generate_daily_brief(
                         source_mode=st.session_state.get("data_source_mode", REAL_DATA_LABEL),
                         force=True,
+                        primary_only=True,
                     )
                 except (OSError, ValueError) as exc:
                     result = {"status": "failed", "message": f"Brief generation failed: {exc}"}
