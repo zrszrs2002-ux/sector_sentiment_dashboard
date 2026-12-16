@@ -54,3 +54,49 @@ class DashboardTests(unittest.TestCase):
         risks = next(x for x in app.multiselect if x.label == "Risk category")
         self.assertEqual(risks.options, ["No risk"])
         self.assertFalse(risks.set_value(["No risk"]).run().exception)
+
+    def test_date_selection_in_progress_and_cleared(self):
+        earlier = self.frame.copy()
+        earlier["published_at"] -= pd.Timedelta(days=1)
+        frame = pd.concat([self.frame, earlier], ignore_index=True)
+        with patch("src.ui_helpers.load_dashboard_history", return_value=frame):
+            app = self.page("4_Article_Explorer.py", REAL_DATA_LABEL)
+            start, end = app.date_input[0].value
+            for selection, count in [((start,), "1"), ((), "2"), ((start, end), "2")]:
+                app.date_input[0].set_value(selection).run()
+                self.assertFalse(app.exception)
+                self.assertEqual(app.metric[0].value, count)
+
+    def test_filters_before_grouping_and_empty_grouped_table(self):
+        frame = pd.concat([self.frame] * 2, ignore_index=True)
+        frame["source"] = ["A;B", "A"]
+        frame["publisher"] = ["Desk | Wire", "Desk"]
+        frame["risk_category"] = ["policy;rates", ""]
+        frame["title"] = ["Stock [XYZ]", "Another story"]
+        frame["body_text"] = "private analysis text"
+        with patch("src.ui_helpers.load_dashboard_history", return_value=frame):
+            app = self.page("4_Article_Explorer.py", REAL_DATA_LABEL)
+            app.checkbox[1].check()
+            for label, option in [("News source", "B"), ("Publisher", "Wire"), ("Risk category", "rates")]:
+                next(x for x in app.multiselect if x.label == label).set_value([option])
+            app.text_input[0].set_value("[xyz]").run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.metric[0].value, "1")
+            self.assertTrue(any("Stock" in item.value for item in app.markdown))
+            next(x for x in app.radio if x.label == "Result view").set_value("Full table")
+            app.text_input[0].set_value("private analysis text").run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.metric[0].value, "0")
+            self.assertTrue(app.info)
+
+    def test_cards_paginate_and_restart_on_search(self):
+        frame = pd.concat([self.frame] * 54, ignore_index=True)
+        frame["title"] = [f"Story {i:02}" for i in range(len(frame))]
+        with patch("src.ui_helpers.load_dashboard_history", return_value=frame):
+            app = self.page("4_Article_Explorer.py", REAL_DATA_LABEL)
+            app.number_input[0].set_value(app.number_input[0].max).run()
+            self.assertTrue(any("Story 53" in item.value for item in app.markdown))
+            app.text_input[0].set_value("Story 0").run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.metric[0].value, "10")
+            self.assertTrue(any("Story 00" in item.value for item in app.markdown))
