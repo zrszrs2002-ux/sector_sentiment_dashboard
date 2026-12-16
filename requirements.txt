@@ -5,10 +5,14 @@
 torch==2.12.1+cpu
 transformers==5.13.0
 streamlit==1.58.0
+# 1.58's gzip adapter defers response headers; Starlette 1.8+ no longer
+# sends them on the first body for excluded media types (favicon HTTP 500).
+starlette==1.7.0
 pandas==2.2.3
 numpy==2.1.3
 plotly==5.24.1
 feedparser==6.0.11
+filelock>=3.16,<4
 requests==2.32.3
 trafilatura==2.1.0
 beautifulsoup4==4.12.3

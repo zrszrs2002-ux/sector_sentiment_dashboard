@@ -12,6 +12,7 @@ from src.config import (
     DISAGREEMENT_PAIRWISE_NORMALIZATION,
     DISAGREEMENT_POLARITY_THRESHOLD,
     METRIC_COLUMNS,
+    PIPELINE_REVISION,
     SECTOR_DAILY_SCORES_PATH,
     SECTORS,
 )
@@ -122,13 +123,14 @@ def weighted_pairwise_absolute_distance(
     clean_weights = weights.reindex(sentiment_scores.index).fillna(0).clip(lower=0).to_numpy(dtype=float)
     if len(scores) < 2:
         return 0.0
-    pair_weight_sum = 0.0
-    weighted_distance_sum = 0.0
-    for left in range(len(scores) - 1):
-        for right in range(left + 1, len(scores)):
-            pair_weight = clean_weights[left] * clean_weights[right]
-            pair_weight_sum += pair_weight
-            weighted_distance_sum += pair_weight * abs(scores[left] - scores[right])
+    # Once sorted, |s_j - s_i| = s_j - s_i for i < j. Exclusive prefix
+    # sums fold every earlier pair into one term with O(n) working memory.
+    order = np.argsort(scores, kind="stable")
+    scores, clean_weights = scores[order], clean_weights[order]
+    prior_weight = np.cumsum(clean_weights)[:-1]
+    prior_score = np.cumsum(clean_weights * scores)[:-1]
+    pair_weight_sum = np.dot(clean_weights[1:], prior_weight)
+    weighted_distance_sum = np.dot(clean_weights[1:], scores[1:] * prior_weight - prior_score)
     denominator = float(normalization) * pair_weight_sum
     if denominator <= 0:
         return 0.0
@@ -189,13 +191,13 @@ def attention_window(df: pd.DataFrame) -> pd.DataFrame:
     working = df.copy()
     working["published_at"] = pd.to_datetime(working["published_at"], utc=True, errors="coerce")
     working["collected_at"] = pd.to_datetime(working["collected_at"], utc=True, errors="coerce")
-    reference_time = working["collected_at"].max()
+    reference_time = pd.Timestamp(working.attrs.get("as_of", working["collected_at"].max()))
     if pd.isna(reference_time):
         reference_time = working["published_at"].max()
     if pd.isna(reference_time):
         return working
     window_start = reference_time - pd.Timedelta(days=ATTENTION_WINDOW_DAYS)
-    return working[working["published_at"] >= window_start].copy()
+    return working[working["published_at"].between(window_start, reference_time, inclusive="right")].copy()
 
 
 def attention_volume_by_sector(df: pd.DataFrame) -> pd.Series:
@@ -220,28 +222,26 @@ def _read_attention_history(data_source: str | None) -> pd.DataFrame:
         return pd.DataFrame()
     if "data_source" not in history or "sector" not in history or "snapshot_date" not in history:
         return pd.DataFrame()
-    history = history[history["data_source"].astype(str).eq(str(data_source))].copy()
-    history["snapshot_date"] = pd.to_datetime(history["snapshot_date"], errors="coerce")
-    article_count = pd.to_numeric(history.get("article_count", 0), errors="coerce").fillna(0)
-    if "attention_volume" not in history:
-        history["attention_volume"] = article_count
-    else:
-        history["attention_volume"] = pd.to_numeric(
-            history["attention_volume"], errors="coerce"
-        ).fillna(article_count)
-    history = history.dropna(subset=["snapshot_date", "attention_volume"])
-    return history.sort_values("snapshot_timestamp" if "snapshot_timestamp" in history else "snapshot_date")
+    return history
 
 
-def _prepare_attention_history(history: pd.DataFrame) -> pd.DataFrame:
+def _prepare_attention_history(
+    history: pd.DataFrame, data_source: str | None = None, as_of: pd.Timestamp | None = None
+) -> pd.DataFrame:
     if history.empty:
         return pd.DataFrame(columns=["snapshot_date", "sector", "attention_volume"])
     required_columns = {"snapshot_date", "sector"}
     if not required_columns.issubset(history.columns):
         return pd.DataFrame(columns=["snapshot_date", "sector", "attention_volume"])
     prepared = history.copy()
+    if data_source and "data_source" in prepared:
+        prepared = prepared[prepared["data_source"].eq(data_source)].copy()
+    if "pipeline_revision" in prepared:
+        prepared = prepared[prepared["pipeline_revision"].eq(PIPELINE_REVISION)].copy()
     prepared["snapshot_date"] = pd.to_datetime(prepared["snapshot_date"], errors="coerce")
-    article_count = pd.to_numeric(prepared.get("article_count", 0), errors="coerce").fillna(0)
+    article_count = pd.to_numeric(
+        prepared.get("article_count", pd.Series(0, index=prepared.index)), errors="coerce"
+    ).fillna(0)
     if "attention_volume" not in prepared:
         prepared["attention_volume"] = article_count
     else:
@@ -249,15 +249,19 @@ def _prepare_attention_history(history: pd.DataFrame) -> pd.DataFrame:
             prepared["attention_volume"], errors="coerce"
         ).fillna(article_count)
     prepared = prepared.dropna(subset=["snapshot_date", "attention_volume"])
-    prepared = prepared[prepared["snapshot_date"].dt.date < pd.Timestamp.now(tz="UTC").date()]
-    return prepared.sort_values("snapshot_date").drop_duplicates(["snapshot_date", "sector"], keep="last")
+    cutoff = pd.Timestamp(as_of) if as_of is not None else pd.Timestamp.now(tz="UTC")
+    prepared = prepared[prepared["snapshot_date"].dt.date < cutoff.date()]
+    order = ["snapshot_date"] + (["snapshot_timestamp"] if "snapshot_timestamp" in prepared else [])
+    return prepared.sort_values(order).drop_duplicates(["snapshot_date", "sector"], keep="last")
 
 
 def attention_history_day_counts(
     data_source: str | None = None,
     history: pd.DataFrame | None = None,
 ) -> dict[str, int]:
-    prepared = _prepare_attention_history(history if history is not None else _read_attention_history(data_source))
+    prepared = _prepare_attention_history(
+        history if history is not None else _read_attention_history(data_source), data_source
+    )
     if prepared.empty:
         return {sector: 0 for sector in SECTORS}
     return {
@@ -297,7 +301,9 @@ def attention_by_sector(
     current_volume = attention_volume_by_sector(df)
     cold_scores = rank_percentile_scale(current_volume)
     prepared_history = _prepare_attention_history(
-        history if history is not None else _read_attention_history(data_source)
+        history if history is not None else _read_attention_history(data_source),
+        data_source,
+        df.attrs.get("as_of"),
     )
     scores = {sector: float(cold_scores.get(sector, 0.0)) for sector in SECTORS}
     switched_sectors: list[str] = []
@@ -421,22 +427,71 @@ def sector_metrics(
     return pd.DataFrame(rows)
 
 
+def market_coverage(
+    df: pd.DataFrame, as_of: pd.Timestamp, history: pd.DataFrame, data_source: str | None
+) -> dict[str, int | float | None]:
+    """Compare the observed 24h event count to prior, compatible snapshots."""
+    from_time = as_of - pd.Timedelta(hours=24)
+    recent = df[df["published_at"].between(from_time, as_of, inclusive="right")] if not df.empty else df
+    count = len(event_representatives(recent))
+    required = {"snapshot_date", "data_source", "pipeline_revision", "event_count_24h"}
+    counts = pd.Series(dtype=float)
+    if required.issubset(history.columns):
+        dates = pd.to_datetime(history["snapshot_date"], errors="coerce").dt.date
+        valid = (
+            history["data_source"].eq(data_source)
+            & history["pipeline_revision"].eq(PIPELINE_REVISION)
+            & (dates < as_of.date())
+        )
+        prior = history[valid].copy()
+        prior["snapshot_date"] = dates[valid]
+        if "snapshot_timestamp" in prior:
+            prior = prior.sort_values("snapshot_timestamp")
+        # Raw event counts are shared by both formula versions.
+        prior = prior.drop_duplicates("snapshot_date", keep="last")
+        counts = pd.to_numeric(prior["event_count_24h"], errors="coerce").dropna()
+    attention = None
+    if count and len(counts) >= ATTENTION_MIN_HISTORY_DAYS:
+        attention = 100 * float((counts.lt(count).sum() + 0.5 * counts.eq(count).sum()) / len(counts))
+    return {
+        "event_count_24h": count,
+        "publisher_count_24h": distinct_publisher_count(recent),
+        "history_days": len(counts),
+        "attention": attention,
+    }
+
+
+def market_from_sectors(
+    sectors: pd.DataFrame, attention: float | None
+) -> dict[str, float | None]:
+    """Absent coverage is not a zero reading. Sector attention ranks cannot be averaged."""
+    covered = sectors[sectors["article_count"].gt(0)]
+    scores = {
+        column: float(covered[column].mean()) if not covered.empty else None
+        for column in METRIC_COLUMNS
+    }
+    scores["attention"] = attention
+    return scores
+
+
 def market_metrics(
     df: pd.DataFrame,
     weights: WeightGroup | None = None,
     data_source: str | None = None,
     attention_history: pd.DataFrame | None = None,
-) -> dict[str, float]:
-    """Market radar uses an equal average across the 11 sector rows."""
+) -> dict[str, float | None]:
+    """Convenience wrapper for callers without precomputed sector scores."""
     sectors = sector_metrics(
         df,
         weights=resolve_weights(weights),
         data_source=data_source,
         attention_history=attention_history,
     )
-    if sectors.empty:
-        return {column: 0.0 for column in METRIC_COLUMNS}
-    return {column: float(sectors[column].mean()) for column in METRIC_COLUMNS}
+    from src.daily_snapshots import load_market_snapshots
+
+    as_of = pd.Timestamp(df.attrs.get("as_of", pd.Timestamp.now(tz="UTC")))
+    coverage = market_coverage(df, as_of, load_market_snapshots(data_source), data_source)
+    return market_from_sectors(sectors, coverage["attention"])
 
 
 def top_articles(

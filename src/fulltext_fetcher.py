@@ -37,10 +37,10 @@ def load_fulltext_cache(path: Path = FULLTEXT_CACHE_PATH) -> dict[str, dict[str,
         return {}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Unreadable full-text cache: {path.name}. Original preserved.") from exc
     if not isinstance(payload, dict):
-        return {}
+        raise ValueError(f"Invalid full-text cache: {path.name}. Original preserved.")
     for item in payload.values():
         if isinstance(item, dict) and item.get("body_text"):
             item["body_text"] = _clean_body(item["body_text"])

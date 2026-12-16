@@ -7,7 +7,6 @@ article-level base scores.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from src.config import (
@@ -17,12 +16,17 @@ from src.config import (
     EXPECTED_ARTICLE_COLUMNS,
     FULLTEXT_SENTIMENT_COLUMNS,
     REAL_PROCESSED_ARTICLES_PATH,
-    RELEVANCE_WEIGHTS,
+    FINBERT_REVISION,
+    PIPELINE_REVISION,
 )
 from src.daily_snapshots import write_daily_snapshots
 from src.data_loader import DEMO_DATA_LABEL, REAL_DATA_LABEL
 from src.event_clustering import cluster_articles, cluster_articles_incremental
-from src.mapping import map_article
+from src.article_rules import (
+    article_parts, article_text, join_sentence_parts, merge_semicolon_values,
+    merge_tag_results, normalize_evidence_text, resolve_mapping, refresh_rules,
+    summary_article_text,
+)
 from src.preprocessing import preprocess_records, read_article_csv, write_article_csv
 from src.scoring import (
     calculate_article_formula_values,
@@ -33,106 +37,6 @@ from src.rss_sources import source_weight_for_names
 from src.sentiment_model import ArticleSentiment, analyze_article_sentiment, analyze_articles_sentiment
 from src.topic_risk_tagger import split_sentences, tag_article
 from src.topic_risk_tagger import TagResult
-
-
-def normalize_evidence_text(value: str) -> str:
-    lowered = str(value or "").lower()
-    lowered = re.sub(r"[^a-z0-9]+", " ", lowered)
-    return re.sub(r"\s+", " ", lowered).strip()
-
-
-def article_parts(record: dict[str, str], fields: list[str]) -> list[str]:
-    parts: list[str] = []
-    seen: set[str] = set()
-    for field in fields:
-        value = str(record.get(field, "") or "").strip()
-        key = normalize_evidence_text(value)
-        if not value or not key or key in seen:
-            continue
-        seen.add(key)
-        parts.append(value)
-    return parts
-
-
-def join_sentence_parts(parts: list[str]) -> str:
-    normalized_parts: list[str] = []
-    for part in parts:
-        if part[-1] in ".!?":
-            normalized_parts.append(part)
-        else:
-            normalized_parts.append(f"{part}.")
-    return " ".join(normalized_parts)
-
-
-def split_semicolon_values(value: str) -> list[str]:
-    return [item.strip() for item in str(value or "").split(";") if item.strip()]
-
-
-def merge_semicolon_values(*values: str) -> str:
-    merged: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        for item in split_semicolon_values(value):
-            key = item.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            merged.append(item)
-    return ";".join(merged)
-
-
-def merge_tag_results(summary: TagResult, fulltext: TagResult | None) -> TagResult:
-    if fulltext is None:
-        return summary
-
-    summary_categories = split_semicolon_values(summary.risk_category)
-    fulltext_categories = split_semicolon_values(fulltext.risk_category)
-    strengths = dict(summary.risk_strengths)
-    for category, strength in fulltext.risk_strengths.items():
-        strengths[category] = max(strengths.get(category, 0.0), float(strength))
-
-    topic = summary.topic
-    sector_hint = summary.sector_hint
-    if (
-        fulltext.topic
-        and fulltext.topic != "general market sentiment"
-        and summary.topic == "general market sentiment"
-    ):
-        topic = fulltext.topic
-        sector_hint = summary.sector_hint or fulltext.sector_hint
-
-    added_risk = bool(set(fulltext_categories) - set(summary_categories))
-    return TagResult(
-        topic=topic,
-        sector_hint=sector_hint,
-        risk_category=merge_semicolon_values(summary.risk_category, fulltext.risk_category),
-        risk_evidence_sentence=(
-            fulltext.risk_evidence_sentence if added_risk else summary.risk_evidence_sentence
-        ),
-        risk_severity=max(summary.risk_severity, fulltext.risk_severity),
-        risk_strengths=strengths,
-    )
-
-
-def article_text(record: dict[str, str]) -> str:
-    fields = ["title", "summary", "body_text"] if record.get("body_text") else ["title", "summary", "content"]
-    return join_sentence_parts(article_parts(record, fields))
-
-def summary_article_text(record: dict[str, str]) -> str:
-    return join_sentence_parts(article_parts(record, ["title", "summary", "content"]))
-
-
-
-def mapping_text(record: dict[str, str]) -> str:
-    raw_context = " ".join(
-        item
-        for item in [
-            str(record.get("companies", "") or "").replace(";", " "),
-            str(record.get("tickers", "") or "").replace(";", " "),
-        ]
-        if item.strip()
-    )
-    return " ".join([article_text(record), raw_context]).strip()
 
 
 def article_body_text(record: dict[str, str]) -> str:
@@ -258,11 +162,11 @@ def enrich_record(
     fulltext_sentiment: ArticleSentiment | None = None,
 ) -> dict[str, str]:
     summary_text = summary_article_text(record)
-    mapping_result = map_article(mapping_text(record))
     summary_tag_result = tag_article(summary_text)
     body_text = fulltext_sentiment_content(record)
     fulltext_tag_result = tag_article(body_text) if body_text else None
     tag_result = merge_tag_results(summary_tag_result, fulltext_tag_result)
+    mapping_result = resolve_mapping(record, tag_result)
     if sentiment is None:
         sentiment = analyze_article_sentiment(
             record.get("title", ""),
@@ -284,11 +188,6 @@ def enrich_record(
         record.get("source_weight"),
         source_weight_for_names(record.get("source", "")),
     )
-    if sector == "Unmapped" and record.get("sector"):
-        sector = record.get("sector", "")
-        relevance_weight = RELEVANCE_WEIGHTS["company_or_ticker"]
-    elif sector == "Unmapped" and tag_result.sector_hint:
-        sector = tag_result.sector_hint
 
     scores = score_article(
         sentiment=sentiment,
@@ -321,8 +220,14 @@ def enrich_record(
             ),
             "rescored": record.get("rescored", "") or "False",
             "sector": sector,
+            "mapping_method": mapping_result["mapping_method"],
+            "mapping_evidence": mapping_result["mapping_evidence"],
+            "rules_revision": PIPELINE_REVISION,
+            "sentiment_engine": sentiment.engine,
+            "sentiment_revision": FINBERT_REVISION if sentiment.engine == "finbert" else PIPELINE_REVISION,
             "topic": tag_result.topic,
             "risk_category": tag_result.risk_category,
+            "risk_evidence": tag_result.risk_evidence_sentence,
             "evidence_sentence": evidence_sentence,
         }
     )
@@ -467,6 +372,11 @@ def sync_source_context_from_raw(
         record["source"] = raw.get("source", "") or record.get("source", "")
         record["publisher"] = raw.get("publisher", "") or record.get("publisher", "")
         record["source_weight"] = raw.get("source_weight", "") or record.get("source_weight", "")
+        for field in ("tickers", "companies"):
+            combined = merge_semicolon_values(record.get(field, ""), raw.get(field, ""))
+            if combined != record.get(field, ""):
+                record[field] = combined
+                record["rules_revision"] = ""
         after = (record.get("source", ""), record.get("publisher", ""), record.get("source_weight", ""))
         updated += before != after
     return updated
@@ -542,13 +452,16 @@ def process_articles(input_path=None, output_path=None) -> list[dict[str, str]]:
     return enriched_records
 
 
-def process_articles_incremental(input_path, output_path, new_raw_records=None) -> dict[str, object]:
+def process_articles_incremental(input_path, output_path, new_raw_records=None, *, persist=True) -> dict[str, object]:
     output_path = Path(output_path)
     raw_records = read_article_csv(input_path)
     existing_records = read_article_csv(output_path)
     source_context_count = sync_source_context_from_raw(existing_records, raw_records)
     if source_context_count:
         print(f"Source context sync complete: {source_context_count} historical processed records absorbed new publisher/source from raw.")
+    refreshed_count = sum(refresh_rules(record) for record in existing_records)
+    if refreshed_count:
+        print(f"Reapplied {PIPELINE_REVISION} mapping/risk rules to {refreshed_count} stored articles.")
     source_upgrade_count = sum(1 for record in existing_records if upgrade_source_fields(record))
     if source_upgrade_count:
         print(
@@ -575,7 +488,8 @@ def process_articles_incremental(input_path, output_path, new_raw_records=None) 
     cluster_result = cluster_articles_incremental(existing_records, enriched_new_records)
     merged_records = cluster_result.records
 
-    write_pipeline_outputs(output_path, merged_records, data_source_for_output_path(output_path))
+    if persist:
+        write_pipeline_outputs(output_path, merged_records, data_source_for_output_path(output_path))
     new_count = len(enriched_new_records)
     reused_count = len(existing_records)
     print(f"Incremental processing complete: {new_count} new this run, {reused_count} reused.")

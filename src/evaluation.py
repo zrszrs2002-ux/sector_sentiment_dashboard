@@ -878,3 +878,40 @@ def evaluate_annotation_files(
     annotations = pd.read_csv(annotation_path, encoding="utf-8-sig", dtype=str)
     annotation_key = pd.read_csv(key_path, encoding="utf-8-sig")
     return evaluate_model_annotations(annotations, annotation_key, error_output_path)
+
+
+def compare_rule_replay(
+    annotations: pd.DataFrame, key: pd.DataFrame, manual: pd.DataFrame, articles: pd.DataFrame,
+) -> pd.DataFrame:
+    """Compare rules on matched IDs only; never reuse an old correctness flag as new truth."""
+    stored = align_annotation_key(annotations, key)
+    if set(stored["article_id"]) != set(manual["article_id"]):
+        raise ValueError("Manual sector labels belong to another batch.")
+    paired = stored.merge(
+        manual[["article_id", "sector_norm"]], on="article_id", validate="one_to_one"
+    ).merge(
+        articles[["article_id", "sector", "risk_category"]],
+        on="article_id", validate="one_to_one",
+    )
+    if len(paired) != len(stored):
+        raise ValueError("Some sampled articles are missing from the archive.")
+    truth = paired["sector_norm"].fillna("").map(lambda value: set(value.split(";")) - {""})
+    original = paired["label_sector_ok"].map(normalize_binary_label)
+    valid = original.notna() & truth.map(bool)
+    rows = []
+    for name, sector, risk in [
+        ("Saved predictions", "predicted_sector", "predicted_risk_categories"),
+        ("Current rules", "sector", "risk_category"),
+    ]:
+        matches = pd.Series([prediction in labels for prediction, labels in zip(paired[sector], truth, strict=True)])
+        if sector == "predicted_sector" and matches[valid].ne(original[valid]).any():
+            raise ValueError("Stored sector flags and manual sector labels no longer agree.")
+        report = risk_multilabel_report(paired.assign(predicted_risk_categories=paired[risk]))
+        rows.append({
+            "Version": name,
+            "Sector accuracy": matches[valid].mean() if valid.any() else None,
+            "Sector labels": int(valid.sum()),
+            "Risk macro F1": report["macro_f1"] if report["sample_count"] else None,
+            "Risk labels": report["sample_count"],
+        })
+    return pd.DataFrame(rows)

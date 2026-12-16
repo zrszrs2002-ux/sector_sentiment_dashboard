@@ -4,8 +4,11 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
-from src.config import METRIC_COLUMNS, METRIC_LABELS
-from src.data_loader import DEMO_DATA_LABEL, REAL_DATA_LABEL, load_articles
+from src.config import (
+    DATA_DIR, DEMO_PROCESSED_ARTICLES_PATH, METRIC_COLUMNS, METRIC_LABELS,
+    REAL_PROCESSED_ARTICLES_PATH,
+)
+from src.data_loader import DEMO_DATA_LABEL, REAL_DATA_LABEL, filter_working_set, load_articles, replay_time
 
 # Heatmap colors follow metric semantics: green = optimism, red tones = caution metrics, blue = attention.
 _HEATMAP_COLOR_SCALES = {
@@ -89,14 +92,14 @@ def apply_radar_theme(
     fig: go.Figure,
     title: str,
     theme_mode: str | None = None,
-    radial_tick_size: int = 15,
-    angular_tick_size: int = 16,
+    radial_tick_size: int = 11,
+    angular_tick_size: int = 12,
     height: int = 430,
 ) -> dict:
     """Apply shared radar colors and typography, returning the style dictionary for point-label colors."""
     style = radar_style(theme_mode)
     fig.update_layout(
-        title=dict(text=title, font=dict(color=style["title"], size=18)),
+        title=dict(text=title, x=0.5, xanchor="center", font=dict(color=style["title"], size=16)),
         paper_bgcolor="rgba(0,0,0,0)",
         font=dict(color=style["angular_tick"]),
         polar=dict(
@@ -104,6 +107,7 @@ def apply_radar_theme(
             radialaxis=dict(
                 visible=True,
                 range=[0, 100],
+                dtick=25,
                 gridcolor=style["grid"],
                 gridwidth=1.5,
                 linecolor=style["line"],
@@ -111,6 +115,8 @@ def apply_radar_theme(
                 tickfont=dict(size=radial_tick_size, color=style["radial_tick"]),
             ),
             angularaxis=dict(
+                rotation=90,
+                direction="clockwise",
                 tickfont=dict(size=angular_tick_size, color=style["angular_tick"]),
                 gridcolor=style["grid"],
                 gridwidth=1.5,
@@ -120,7 +126,7 @@ def apply_radar_theme(
         ),
         legend=dict(font=dict(color=style["legend_text"])),
         height=height,
-        margin=dict(t=60, b=30, l=40, r=40),
+        margin=dict(t=66 if title else 42, b=42, l=90, r=90),
     )
     return style
 
@@ -241,20 +247,55 @@ def compact_subheader(text: str, size_rem: float = 1.15) -> None:
     )
 
 
+@st.cache_data(show_spinner=False, max_entries=4)
+def _cached_articles(source_mode: str, file_versions: tuple) -> pd.DataFrame:
+    # Cache the immutable input only. Time windows and weights move on every rerun.
+    return load_articles(source_mode=source_mode, load_all_history=True)
+
+
+def load_dashboard_history(source_mode: str) -> pd.DataFrame:
+    paths = ([REAL_PROCESSED_ARTICLES_PATH] if source_mode == REAL_DATA_LABEL
+             else [DEMO_PROCESSED_ARTICLES_PATH, DATA_DIR / "demo_articles.csv"])
+    versions = []
+    for path in paths:
+        try:
+            stat = path.stat()
+            versions.append((str(path), stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            versions.append((str(path), None, None))
+    return _cached_articles(source_mode, tuple(versions))
+
+
 def load_selected_articles(load_all_history: bool = False):
-    """Load articles selected in the sidebar and handle an empty real-news dataset."""
+    """An archived view is explicit; never move the publication clock to fit old news."""
     source_mode = st.session_state.get("data_source_mode", REAL_DATA_LABEL)
-    df = load_articles(source_mode=source_mode, load_all_history=load_all_history)
-    if df.empty and source_mode == REAL_DATA_LABEL:
-        st.warning(
-            "Real news data is empty or failed to load; falling back to Demo data. "
-            "Click \u201cFetch latest news\u201d in the sidebar to refresh real news."
-        )
-        df = load_articles(source_mode=DEMO_DATA_LABEL, load_all_history=load_all_history)
+    history = load_dashboard_history(source_mode)
+    if history.empty and source_mode == REAL_DATA_LABEL:
+        st.warning("Real news is missing or unreadable. Showing the offline demo instead.")
         source_mode = DEMO_DATA_LABEL
-        if df.empty:
-            st.error("Demo data is also empty. Please regenerate the demo data or check the data directory.")
-            st.stop()
+        history = load_dashboard_history(source_mode)
+    if load_all_history and not history.empty:
+        return history, source_mode
+
+    demo = source_mode == DEMO_DATA_LABEL
+    df = filter_working_set(history, replay=demo)
+    if not demo and df.empty and not history.empty:
+        # Future-dated imports must not move the dashboard into the future.
+        now = pd.Timestamp.now(tz="UTC")
+        past = history[history["collected_at"].le(now) & history["published_at"].le(now)]
+        df = filter_working_set(past, replay=True)
+        if not df.empty:
+            st.warning(
+                f"Historical replay · as of {replay_time(df):%Y-%m-%d %H:%M UTC}. "
+                "No recent news in the live window. Use Fetch latest news to refresh."
+            )
+    elif demo and not df.empty:
+        st.info(f"Demo replay · simulated articles as of {replay_time(df):%Y-%m-%d %H:%M UTC}.")
+    elif not df.empty and df["published_at"].max() < pd.Timestamp(df.attrs["as_of"]) - pd.Timedelta(hours=24):
+        st.warning("No articles published in the last 24 hours. The longer window still has coverage.")
+    if df.empty:
+        st.info("No usable articles. Fetch news in the sidebar, or select a populated data source.")
+        st.stop()
     return df, source_mode
 
 
@@ -332,19 +373,17 @@ def render_sector_heatmap(
     fig.update_xaxes(side="bottom", showticklabels=True, tickfont=dict(size=13), automargin=True)
     fig.update_layout(height=height, margin=dict(l=10, r=10, t=10, b=34))
     apply_chart_theme(fig)
-    st.plotly_chart(fig, use_container_width=True, theme=None)
+    st.plotly_chart(fig, width="stretch", theme=None)
     if color_mode == "relative":
         st.caption(
             "Color legend: color shows each sector's relative position within that "
-            "dimension across all 11 sectors; cell numbers are raw scores. "
+            "dimension across covered sectors; cell numbers are raw scores. "
             "Green = high optimism; red = high fear, uncertainty, disagreement, or risk "
-            "intensity; blue = high attention. Once daily snapshots exceed 30 days, this "
-            "will upgrade to a percentile view relative to each sector's own history."
+            "intensity; blue = high attention."
         )
     else:
         st.caption(
             "Color legend: both color and numbers are scaled on an absolute 0-100 basis. "
             "Green = high optimism; red = high fear, uncertainty, disagreement, or risk "
-            "intensity; blue = high attention. Once daily snapshots exceed 30 days, this "
-            "will upgrade to a percentile view relative to each sector's own history."
+            "intensity; blue = high attention."
         )

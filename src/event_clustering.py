@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from bisect import bisect_left, bisect_right
+from collections import Counter
 import html
 import re
 from dataclasses import dataclass
@@ -364,22 +365,32 @@ def _preunion_existing_events(
             first_by_event[event_id] = index
 
 
-def _assign_cluster_fields(records: list[dict[str, str]], union_find: UnionFind) -> None:
+def _assign_cluster_fields(
+    records: list[dict[str, str]], union_find: UnionFind, existing_count: int = 0
+) -> None:
+    prior_sizes = Counter(records[i].get("event_id") for i in range(existing_count))
     members_by_root: dict[int, list[int]] = {}
     for index in range(len(records)):
         members_by_root.setdefault(union_find.find(index), []).append(index)
 
     for members in members_by_root.values():
-        representative_index = min(
-            members,
-            key=lambda index: (
-                -_numeric_weight(records[index]),
-                str(records[index].get("article_id", "")),
-            ),
-        )
-        event_id = str(records[representative_index].get("article_id", "")).strip()
-        if not event_id:
-            event_id = f"missing-event-{representative_index}"
+        # Incremental comparisons always involve a new row. An all-old group
+        # with its original size was neither split nor extended. Reweighting
+        # may change its display representative but must not rename the event.
+        prior_id = records[members[0]].get("event_id")
+        if prior_id and members[-1] < existing_count and len(members) == prior_sizes[prior_id]:
+            event_id = prior_id
+        else:
+            representative_index = min(
+                members,
+                key=lambda index: (
+                    -_numeric_weight(records[index]),
+                    str(records[index].get("article_id", "")),
+                ),
+            )
+            event_id = str(records[representative_index].get("article_id", "")).strip()
+            if not event_id:
+                event_id = f"missing-event-{representative_index}"
         sources: set[str] = set()
         for index in members:
             sources.update(
@@ -430,7 +441,7 @@ def _cluster_records(
     else:
         print("0 event clustering candidate pairs; no need to compute text vectors.")
 
-    _assign_cluster_fields(clustered, union_find)
+    _assign_cluster_fields(clustered, union_find, existing_count or 0)
     return ClusterResult(
         records=clustered,
         info=ClusterRunInfo(

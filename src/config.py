@@ -191,6 +191,11 @@ EXPECTED_ARTICLE_COLUMNS = [
     "tickers",
     "companies",
     "sector",
+    "mapping_method",
+    "mapping_evidence",
+    "rules_revision",
+    "sentiment_engine",
+    "sentiment_revision",
     "topic",
     "sentiment_score",
     "p_positive",
@@ -207,6 +212,7 @@ EXPECTED_ARTICLE_COLUMNS = [
     "disagreement_input",
     "risk_intensity",
     "risk_category",
+    "risk_evidence",
     "evidence_sentence",
     "model_confidence",
     "relevance_weight",
@@ -220,11 +226,8 @@ EXPECTED_ARTICLE_COLUMNS = [
 
 # TODO: Phase 2 will use human annotations to calibrate and analyze these expert-prior baseline values.
 TIME_DECAY_TAU_HOURS = 72
-# TODO: Attention currently uses a cross-sector approximation: rank percentiles of weighted sector news volume
-# over the latest seven-day window.
-# TODO: After at least 30 days of real-news history accumulate, switch to each sector's news-volume ECDF
-# percentile relative to its own history.
-# TODO: This avoids understating naturally low-coverage sectors such as Utilities and Materials.
+# Sector attention uses 7-day weighted volume. Market attention uses independent
+# events in a 24h window, never a mean of cross-sectional percentiles.
 ATTENTION_WINDOW_DAYS = 7
 ATTENTION_MIN_HISTORY_DAYS = 30
 ATTENTION_GROWTH_LOOKBACK_DAYS = 7
@@ -283,7 +286,7 @@ EVENT_COVERAGE_BOOST = 1.15
 EVENT_EMBED_BATCH_SIZE = 64
 
 # Semantic revision of the data pipeline, used to explain formula/label discontinuities in daily snapshot trends.
-PIPELINE_REVISION = "r4"
+PIPELINE_REVISION = "r5"
 
 LLM_ENABLED = True
 # The runtime attempts candidates in order; models.list is logging context only.
@@ -299,6 +302,7 @@ BRIEF_WINDOW_HOURS = 24
 RELEVANCE_WEIGHTS = {
     "company_or_ticker": 1.0,
     "topic_only": 0.7,
+    "feed_only": 0.55,
 }
 
 DEFAULT_DEDUP_FACTORS = {

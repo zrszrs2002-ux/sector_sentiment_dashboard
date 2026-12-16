@@ -5,9 +5,10 @@ from typing import Any
 
 import pandas as pd
 
-from src.aggregation import market_metrics, sector_metrics
+from src.aggregation import market_coverage, market_from_sectors, sector_metrics
 from src.config import BRIEF_WINDOW_HOURS, METRIC_COLUMNS, PIPELINE_REVISION, SECTORS
 from src.daily_snapshots import load_market_snapshots, load_sector_snapshots
+from src.data_loader import analysis_window
 from src.driver_analysis import macro_articles, top_driver_articles
 from src.rss_sources import distinct_value_count
 
@@ -40,9 +41,7 @@ def _window_articles(df: pd.DataFrame, generated_at: datetime) -> tuple[pd.DataF
     start_ts = end_ts - pd.Timedelta(hours=BRIEF_WINDOW_HOURS)
     if df.empty or "published_at" not in df:
         return df.head(0).copy(), start_ts, end_ts
-    working = df.copy()
-    working["published_at"] = pd.to_datetime(working["published_at"], utc=True, errors="coerce")
-    window = working[(working["published_at"] >= start_ts) & (working["published_at"] <= end_ts)].copy()
+    window = analysis_window(df, end_ts, end_ts - start_ts)
     return window, start_ts, end_ts
 
 
@@ -102,10 +101,10 @@ def _previous_sector_snapshots(data_source: str, snapshot_date) -> pd.DataFrame:
     return _select_snapshot_rows(previous, ["sector"])
 
 
-def _metric_deltas(current: dict[str, float], previous: dict[str, Any] | None) -> dict[str, float | None]:
+def _metric_deltas(current: dict[str, float | None], previous: dict[str, Any] | None) -> dict[str, float | None]:
     deltas: dict[str, float | None] = {}
     for metric in METRIC_COLUMNS:
-        if previous is None:
+        if previous is None or current.get(metric) is None or previous.get(metric) is None:
             deltas[metric] = None
         else:
             deltas[metric] = _round_metric(
@@ -115,23 +114,17 @@ def _metric_deltas(current: dict[str, float], previous: dict[str, Any] | None) -
 
 
 def _seven_day_positions(
-    data_source: str,
-    snapshot_date,
-    current: dict[str, float],
+    prior_days: list[dict[str, float | None]],
+    current: dict[str, float | None],
 ) -> dict[str, str]:
-    snapshots = load_market_snapshots(data_source)
-    if snapshots.empty:
+    if len(prior_days) != 7:
         return {}
-    history = snapshots[snapshots["snapshot_date"].notna() & (snapshots["snapshot_date"] <= snapshot_date)].copy()
-    history = history.sort_values("snapshot_date").drop_duplicates("snapshot_date", keep="last").tail(7)
-    if history["snapshot_date"].nunique() < 7:
-        return {}
-
+    history = pd.DataFrame(prior_days)
     labels: dict[str, str] = {}
     for metric in METRIC_COLUMNS:
         values = pd.to_numeric(history[metric], errors="coerce").dropna()
-        if len(values) < 7:
-            return {}
+        if len(values) < 7 or current.get(metric) is None:
+            continue
         current_value = float(current.get(metric, 0) or 0)
         lower_days = int((values < current_value).sum())
         higher_days = int((values > current_value).sum())
@@ -150,6 +143,7 @@ def _sector_rankings(sector_df: pd.DataFrame) -> dict[str, list[dict[str, Any]]]
     rankings: dict[str, list[dict[str, Any]]] = {}
     if sector_df.empty:
         return rankings
+    sector_df = sector_df[sector_df["article_count"].gt(0)]
     for metric in METRIC_COLUMNS:
         rankings[metric] = [
             {
@@ -172,6 +166,8 @@ def _sector_movers(sector_df: pd.DataFrame, previous: pd.DataFrame) -> list[dict
         if sector not in previous_by_sector.index:
             continue
         prev_row = previous_by_sector.loc[sector]
+        if not row.get("article_count", 1) or not prev_row.get("article_count", 1):
+            continue
         metric_changes = {
             metric: _round_metric(float(row.get(metric, 0) or 0) - float(prev_row.get(metric, 0) or 0))
             for metric in METRIC_COLUMNS
@@ -233,7 +229,7 @@ def _topic_distribution(df: pd.DataFrame) -> list[dict[str, Any]]:
 def _risk_distribution(df: pd.DataFrame) -> dict[str, int]:
     if df.empty or "risk_category" not in df:
         return {}
-    risks = df["risk_category"].fillna("").astype(str).str.strip()
+    risks = df["risk_category"].fillna("").astype(str).str.split(";").explode().str.strip()
     counts = risks[risks.ne("")].value_counts().head(5)
     return {str(risk): int(count) for risk, count in counts.items()}
 
@@ -289,18 +285,50 @@ def _sentiment_extremes(df: pd.DataFrame) -> dict[str, list[dict[str, str]]]:
     }
 
 
+def day_comparison(
+    df: pd.DataFrame, data_source: str, end: pd.Timestamp, *, history_days: int = 1
+) -> dict[str, Any]:
+    """Recompute adjacent, non-overlapping windows; never substitute a cumulative snapshot.
+
+    Each window only includes articles already collected at that cutoff. Daily
+    sector attention is ranked within the day, not against 7-day rolling volumes.
+    """
+    history = load_market_snapshots(data_source)
+    duration = pd.Timedelta(hours=BRIEF_WINDOW_HOURS)
+    days = []
+    for offset in range(history_days + 1):
+        current_end = end - offset * duration
+        articles, _, _ = _window_articles(df, current_end)
+        if offset and articles.empty:
+            break
+        sectors = sector_metrics(articles, attention_history=pd.DataFrame())
+        coverage = market_coverage(articles, current_end, history, data_source)
+        scores = market_from_sectors(sectors, coverage["attention"])
+        days.append((articles, sectors, scores, coverage))
+        if articles.empty or not sectors["article_count"].gt(0).any():
+            break
+
+    articles, sectors, scores, coverage = days[0]
+    previous = days[1] if len(days) > 1 else None
+    return {
+        "articles": articles,
+        "sectors": sectors,
+        "scores": scores,
+        "coverage": coverage,
+        "previous_count": len(previous[0]) if previous else 0,
+        "deltas": _metric_deltas(scores, previous[2] if previous else None),
+        "movers": _sector_movers(sectors, previous[1]) if previous else [],
+        "positions": _seven_day_positions([row[2] for row in days[1:]], scores),
+    }
+
+
 def build_brief_payload(df: pd.DataFrame, data_source: str, generated_at: datetime | None = None) -> dict[str, Any]:
     generated_at = generated_at or _utc_now()
-    snapshot_date = generated_at.date()
-    window_df, window_start, window_end = _window_articles(df, generated_at)
-
-    market_scores = {
-        metric: _round_metric(value)
-        for metric, value in market_metrics(window_df, data_source=data_source).items()
-    }
-    sector_df = sector_metrics(window_df, data_source=data_source)
-    previous_market = _previous_market_snapshot(data_source, snapshot_date)
-    previous_sector = _previous_sector_snapshots(data_source, snapshot_date)
+    window_end = pd.Timestamp(generated_at).tz_convert("UTC")
+    window_start = window_end - pd.Timedelta(hours=BRIEF_WINDOW_HOURS)
+    comparison = day_comparison(df, data_source, window_end, history_days=7)
+    window_df = comparison["articles"]
+    sector_df = comparison["sectors"]
     macro_df = macro_articles(window_df).sort_values("published_at", ascending=False)
 
     valid_times = window_df["published_at"].dropna() if "published_at" in window_df else pd.Series(dtype="datetime64[ns, UTC]")
@@ -308,10 +336,14 @@ def build_brief_payload(df: pd.DataFrame, data_source: str, generated_at: dateti
     snapshot_id = f"{data_source}|{_iso_or_none(latest_collected) or 'no-collected-at'}|{len(window_df)}"
 
     market_payload: dict[str, Any] = {
-        "scores": market_scores,
-        "delta_vs_previous_day": _metric_deltas(market_scores, previous_market),
+        "scores": {
+            key: _round_metric(value) if value is not None else None
+            for key, value in comparison["scores"].items()
+        },
+        "delta_vs_previous_day": comparison["deltas"],
+        "previous_window_article_count": comparison["previous_count"],
     }
-    seven_day_positions = _seven_day_positions(data_source, snapshot_date, market_scores)
+    seven_day_positions = comparison["positions"]
     if seven_day_positions:
         market_payload["seven_day_position"] = seven_day_positions
 
@@ -327,7 +359,7 @@ def build_brief_payload(df: pd.DataFrame, data_source: str, generated_at: dateti
         "market": market_payload,
         "sectors": {
             "rankings": _sector_rankings(sector_df),
-            "movers": _sector_movers(sector_df, previous_sector),
+            "movers": comparison["movers"],
         },
         "top_drivers": _drivers(window_df),
         "topic_distribution_top5": _topic_distribution(window_df),
@@ -338,6 +370,7 @@ def build_brief_payload(df: pd.DataFrame, data_source: str, generated_at: dateti
         if "title" in macro_df
         else [],
         "coverage": {
+            "event_count": comparison["coverage"]["event_count_24h"],
             "article_count": int(len(window_df)),
             "source_count": distinct_value_count(
                 window_df["publisher"] if "publisher" in window_df else window_df.get("source", []),

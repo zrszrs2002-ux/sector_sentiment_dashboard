@@ -41,6 +41,7 @@ class SentenceSentiment:
     p_negative: float
     sentiment_score: float
     model_confidence: float
+    engine: str = "unknown"
 
 
 @dataclass
@@ -52,6 +53,10 @@ class ArticleSentiment:
     model_confidence: float
     evidence_sentence: str
     sentence_results: list[SentenceSentiment]
+
+    @property
+    def engine(self) -> str:
+        return self.sentence_results[0].engine if self.sentence_results else "unknown"
 
 
 @dataclass
@@ -240,6 +245,8 @@ def load_finbert_resources() -> FinbertResources:
 
 
 def sentiment_backend_status() -> str:
+    if not load_finbert_resources.cache_info().currsize:
+        return "Browsing stored scores · sentiment model loads only when processing new articles."
     return load_finbert_resources().status_message
 
 
@@ -279,6 +286,7 @@ def sentence_sentiment_from_probabilities(sentence: str, probabilities: list[flo
     sentiment_score = p_positive - p_negative
     confidence = max(p_positive, p_neutral, p_negative)
     return SentenceSentiment(
+        engine="finbert",
         sentence=sentence,
         p_positive=p_positive,
         p_neutral=p_neutral,
@@ -335,6 +343,7 @@ def score_sentence_lexicon(sentence: str) -> SentenceSentiment:
     confidence = max(p_positive, p_neutral, p_negative)
 
     return SentenceSentiment(
+        engine="lexicon",
         sentence=sentence,
         p_positive=p_positive,
         p_neutral=p_neutral,
@@ -367,8 +376,17 @@ def weighted_average(values: list[float], weights: list[float]) -> float:
 
 
 def article_sentences(title: str, summary: str, content: str) -> list[str]:
-    text = " ".join([str(title or ""), str(summary or ""), str(content or "")]).strip()
-    return split_sentences(text) or [str(title or "")]
+    # RSS content mirrors summary. Preserve meaningful punctuation (including
+    # minus signs) and never join an unpunctuated headline to the first sentence.
+    seen: set[str] = set()
+    sentences = []
+    for field in (title, summary, content):
+        for sentence in split_sentences(field):
+            key = sentence.casefold().rstrip(".!?。！？").strip()
+            if key and key not in seen:
+                seen.add(key)
+                sentences.append(sentence)
+    return sentences or [""]
 
 
 def aggregate_article_sentiment(title: str, sentence_results: list[SentenceSentiment]) -> ArticleSentiment:

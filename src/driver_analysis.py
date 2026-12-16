@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pandas as pd
 
+from src.aggregation import event_representatives
 from src.config import DRIVER_MIN_EVENTS, DRIVER_WINDOW_HOURS, EVENT_COVERAGE_BOOST
 from src.event_clustering import split_sources
 
@@ -70,34 +71,15 @@ def _with_event_keys(df: pd.DataFrame) -> pd.DataFrame:
     return working
 
 
-def _representative(group: pd.DataFrame) -> pd.Series:
-    ranked = group.copy()
-    weights = ranked["agg_weight"] if "agg_weight" in ranked else pd.Series(0, index=ranked.index)
-    ranked["_agg_weight"] = pd.to_numeric(weights, errors="coerce").fillna(0)
-    if "article_id" not in ranked:
-        ranked["article_id"] = ranked.index.astype(str)
-    ranked["_article_id"] = ranked["article_id"].fillna("").astype(str)
-    return ranked.sort_values(["_agg_weight", "_article_id"], ascending=[False, True]).iloc[0].copy()
-
-
-def _distinct_source_count(group: pd.DataFrame) -> int:
-    sources: set[str] = set()
-    for row in group.to_dict("records"):
-        sources.update(split_sources(row.get("publisher", "") or row.get("source", "")))
-    stored_count = 0
-    if "source_count" in group:
-        values = pd.to_numeric(group["source_count"], errors="coerce").fillna(0)
-        stored_count = int(values.max()) if not values.empty else 0
-    return len(sources) if sources else stored_count
-
-
 def collapse_articles_by_event(df: pd.DataFrame) -> pd.DataFrame:
     """Return one highest-agg-weight representative per persisted event ID."""
     if df.empty:
         return df.copy()
 
     working = _with_event_keys(df)
-    rows: list[dict[str, object]] = []
+    # Sort the frame twice, not thousands of tiny frames once per event.
+    representatives = event_representatives(working).set_index("event_id", drop=False)
+    representatives = representatives.loc[working["event_id"].unique()].copy()
     article_fields = [
         "article_id",
         "title",
@@ -111,22 +93,32 @@ def collapse_articles_by_event(df: pd.DataFrame) -> pd.DataFrame:
     ]
     if "driver_score" in working:
         article_fields.append("driver_score")
+        representatives["representative_driver_score"] = representatives["driver_score"]
+        scores = pd.to_numeric(working["driver_score"], errors="coerce").fillna(0)
+        representatives["driver_score"] = scores.groupby(working["event_id"]).max()
 
-    for event_id, group in working.groupby("event_id", sort=False, dropna=False):
-        representative = _representative(group)
-        row = representative.drop(labels=["_agg_weight", "_article_id"], errors="ignore").to_dict()
-        row["event_id"] = str(event_id)
-        row["event_article_count"] = int(len(group))
-        row["source_count"] = _distinct_source_count(group)
-        row["event_articles"] = group.sort_values("published_at", ascending=False, na_position="last").reindex(
-            columns=article_fields
-        ).to_dict("records")
-        if "driver_score" in group:
-            article_scores = pd.to_numeric(group["driver_score"], errors="coerce").fillna(0)
-            row["representative_driver_score"] = float(representative.get("driver_score", 0) or 0)
-            row["driver_score"] = float(article_scores.max())
-        rows.append(row)
-    return pd.DataFrame(rows)
+    details = working.reindex(columns=["event_id", *article_fields]).sort_values(
+        "published_at", ascending=False, kind="stable"
+    )
+    articles: dict[str, list[dict]] = {}
+    publishers: dict[str, set[str]] = {}
+    for article in details.to_dict("records"):
+        key = article.pop("event_id")
+        articles.setdefault(key, []).append(article)
+        publisher = article["publisher"]
+        if pd.isna(publisher) or not publisher:
+            publisher = article["source"]
+        if pd.notna(publisher):
+            publishers.setdefault(key, set()).update(split_sources(publisher))
+
+    stored = pd.to_numeric(working.get("source_count", pd.Series(0, index=working.index)), errors="coerce")
+    fallback = stored.fillna(0).groupby(working["event_id"]).max().to_dict()
+    representatives["event_articles"] = [articles[key] for key in representatives.index]
+    representatives["event_article_count"] = representatives["event_articles"].map(len)
+    representatives["source_count"] = [
+        len(publishers.get(key, ())) or int(fallback[key]) for key in representatives.index
+    ]
+    return representatives.reset_index(drop=True)
 
 
 def event_driver_rows(df: pd.DataFrame) -> pd.DataFrame:
@@ -177,7 +169,10 @@ def recent_event_driver_rows(
     last_events = df.head(0).copy()
     for candidate_window in windows:
         threshold = reference - pd.Timedelta(hours=candidate_window)
-        window_articles = df.loc[published.ge(threshold)].copy()
+        eligible = published.between(threshold, reference, inclusive="right")
+        if "collected_at" in df:
+            eligible &= pd.to_datetime(df["collected_at"], errors="coerce", utc=True).le(reference)
+        window_articles = df.loc[eligible].copy()
         events = event_driver_rows(window_articles)
         last_events = events
         used_window = candidate_window

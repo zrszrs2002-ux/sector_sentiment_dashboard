@@ -23,14 +23,14 @@
       ],
       "min_distinct_hits": 2
     },
-    {"risk_category": "interest rate risk", "keywords": ["interest rate", "yield", "rate pressure", "financing costs", "policy rate"]},
-    {"risk_category": "regulatory risk", "keywords": ["regulatory", "regulation", "policy scrutiny", "pricing rules", "rate case"]},
-    {"risk_category": "earnings risk", "keywords": ["earnings risk", "guidance", "margin pressure", "revenue risk", "execution"]},
-    {"risk_category": "valuation risk", "keywords": ["valuation", "rally", "cap rates", "property values", "multiple"]},
-    {"risk_category": "liquidity risk", "keywords": ["liquidity", "refinancing", "funding", "capital access"]},
-    {"risk_category": "credit risk", "keywords": ["credit risk", "credit quality", "loan loss", "reserves", "consumer lending"]},
-    {"risk_category": "geopolitical risk", "keywords": ["geopolitical", "export uncertainty", "supply concerns", "sanctions"]},
-    {"risk_category": "commodity risk", "keywords": ["commodity", "oil price", "crude", "copper", "iron ore", "input cost"]},
-    {"risk_category": "demand risk", "keywords": ["demand risk", "softened", "weak demand", "traffic", "order visibility"]}
+    {"risk_category": "interest rate risk", "keywords": ["interest rate", "interest rates", "rate hikes", "rate hike", "higher rates", "rising yields", "treasury yields", "rate pressure", "financing costs", "policy rate"]},
+    {"risk_category": "regulatory risk", "keywords": ["regulatory scrutiny", "regulatory risk", "regulatory pressure", "regulation", "policy scrutiny", "pricing rules", "rate case", "antitrust", "regulators", "regulatory review", "investigation", "regulatory probe", "faces fines", "proposed ban"]},
+    {"risk_category": "earnings risk", "keywords": ["earnings risk", "profit warning", "margin pressure", "revenue risk", "execution risk", "weak guidance", "lowers guidance", "cuts guidance", "cut guidance", "reduced guidance", "cuts forecast", "lowers forecast", "earnings miss", "missed estimates", "misses estimates", "misses expectations", "below estimates", "profit falls", "profit fell", "profit drops", "profits fell", "earnings decline", "net loss", "revenue falls", "revenue fell", "sales decline", "weaker than expected"]},
+    {"risk_category": "valuation risk", "keywords": ["valuation risk", "overvalued", "overvaluation", "overpriced", "expensive stock", "stretched valuation", "high valuation", "rich valuation", "lofty valuation", "valuations", "valuation concerns", "valuation bubble", "multiple compression", "cap rates", "property values", "downside risk", "price target cut", "cuts price target", "sell off", "selloff", "pullback", "market correction", "stock plunges", "shares plunge", "shares tumble", "stock crashes", "stock tanks", "stock sinks", "stock slumps", "stock tumbles"]},
+    {"risk_category": "liquidity risk", "keywords": ["liquidity risk", "liquidity crisis", "liquidity crunch", "refinancing", "funding gap", "cash burn", "cash crunch", "running out of cash", "bankruptcy", "capital access"]},
+    {"risk_category": "credit risk", "keywords": ["credit risk", "credit quality", "loan loss", "loan losses", "defaults", "default risk", "bad loans", "delinquencies"]},
+    {"risk_category": "geopolitical risk", "keywords": ["geopolitical", "export uncertainty", "export controls", "export restrictions", "trade war", "war", "military conflict", "airstrikes", "strait of hormuz", "sanctions"]},
+    {"risk_category": "commodity risk", "keywords": ["commodity risk", "commodity price volatility", "oil shock", "oil price shock", "oil prices surge", "oil prices jump", "oil prices plunge", "oil prices tumble", "oil prices spike", "rising oil prices", "crude prices surge", "copper prices tumble", "rising input costs", "higher input costs", "supply shock"]},
+    {"risk_category": "demand risk", "keywords": ["demand risk", "demand softened", "weak demand", "weaker demand", "slowing demand", "demand slows", "demand falls", "demand drops", "demand concerns", "soft demand", "sluggish demand", "falling demand", "lower demand", "weaker sales", "sales slump", "sales fall", "sales fell", "sales drop", "sales decline", "declining sales", "lower sales", "order cancellations", "declining traffic", "consumer slowdown", "consumer weakness", "order visibility"]}
   ]
 }

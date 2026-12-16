@@ -2,10 +2,12 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.aggregation import market_metrics, sector_metrics
+from src.aggregation import market_from_sectors, sector_metrics
+from src.brief_builder import day_comparison
 from src.brief_generator import read_latest_brief
 from src.config import (
-    DISCLAIMER,
+    ATTENTION_MIN_HISTORY_DAYS,
+    PIPELINE_REVISION,
     DRIVER_MIN_EVENTS,
     DRIVER_WINDOW_HOURS,
     METRIC_COLUMNS,
@@ -15,18 +17,16 @@ from src.config import (
 from src.driver_analysis import top_driver_articles
 from src.rss_sources import distinct_value_count
 from src.ui_helpers import (
-    METRIC_ACCENT_COLORS,
     apply_radar_theme,
     load_selected_articles,
     markdown_article_link,
-    metric_bar_chart,
     render_sector_heatmap,
 )
 
 
 def render_radar(scores: dict[str, float], title: str) -> None:
-    labels = [METRIC_LABELS[column] for column in METRIC_COLUMNS]
-    values = [float(scores.get(column, 0)) for column in METRIC_COLUMNS]
+    labels = [f"{METRIC_LABELS[key]}<br><b>{value:.1f}</b>" for key, value in scores.items()]
+    values = [float(scores.get(column, 0)) for column in scores]
     values_closed = values + values[:1]
     labels_closed = labels + labels[:1]
     fig = go.Figure(
@@ -36,35 +36,22 @@ def render_radar(scores: dict[str, float], title: str) -> None:
                 theta=labels_closed,
                 fill="toself",
                 name="Market-level metrics",
-                mode="lines+markers+text",
-                text=[f"{v:.0f}" for v in values_closed],
-                textposition="top center",
+                mode="lines+markers",
+                hovertemplate="%{theta}<extra></extra>",
+                line=dict(color="#388fba", width=2),
+                fillcolor="rgba(56,143,186,0.22)",
                 marker=dict(size=6),
             )
         ]
     )
-    style = apply_radar_theme(fig, title, height=430)
-    fig.update_traces(textfont=dict(size=11, color=style["point_label"]))
-    st.plotly_chart(fig, use_container_width=True, theme=None)
+    apply_radar_theme(fig, title, height=340)
+    st.plotly_chart(fig, width="stretch", theme=None)
 
 
 def fmt_time(value: object) -> str:
     if value is None or pd.isna(value):
         return "N/A"
     return pd.Timestamp(value).strftime("%Y-%m-%d %H:%M UTC")
-
-
-def fmt_time_short(value: object) -> str:
-    if value is None or pd.isna(value):
-        return "N/A"
-    return pd.Timestamp(value).strftime("%m-%d %H:%M")
-
-
-def fmt_iso_short(value: object) -> str:
-    try:
-        return pd.Timestamp(str(value)).strftime("%m-%d %H:%M")
-    except (ValueError, TypeError):
-        return str(value or "")
 
 
 def render_driver_events(drivers: pd.DataFrame) -> None:
@@ -83,10 +70,18 @@ def render_driver_events(drivers: pd.DataFrame) -> None:
             macro_label = " \u00b7 macro guaranteed" if bool(row.get("macro_guaranteed")) else ""
             st.caption(
                 f"{row.get('sector', 'Unmapped')} \u00b7 {row.get('topic', '')} \u00b7 "
-                f"Sentiment Score {float(row.get('driver_score', 0) or 0):.1f} \u00b7 {source_count} outlets"
+                f"Event impact {float(row.get('driver_score', 0) or 0):.1f} · "
+                f"Representative sentiment {float(row.get('sentiment_score', 0) or 0):+.2f} \u00b7 {source_count} outlets"
                 f"{boost_label}{macro_label}"
             )
             st.write(str(row.get("driver_reason", "")))
+
+            evidence = row.get("evidence_sentence")
+            if pd.notna(evidence) and str(evidence).strip():
+                st.caption(f"Evidence · {evidence}")
+            risk = row.get("risk_evidence")
+            if pd.notna(risk) and str(risk).strip() and risk != evidence:
+                st.caption(f"Risk evidence · {risk}")
 
             if article_count > 1:
                 other_media_count = max(0, source_count - 1)
@@ -105,83 +100,85 @@ def render_driver_events(drivers: pd.DataFrame) -> None:
         st.write("")
 
 
-df, source_mode = load_selected_articles()
-market_scores = market_metrics(df, data_source=source_mode)
-sector_df = sector_metrics(df, data_source=source_mode)
-latest_brief = read_latest_brief()
-brief_meta = latest_brief.get("metadata", {}) if isinstance(latest_brief.get("metadata"), dict) else {}
-brief_content = str(latest_brief.get("content", "") or "")
-
-data_updated_at = df["collected_at"].max() if "collected_at" in df else pd.NaT
-brief_generated_at = brief_meta.get("generated_at_local") or brief_meta.get("generated_at") or ""
-summary_source = brief_meta.get("summary_source", "Rule template")
-brief_model_id = brief_meta.get("model_id", "")
-if summary_source == "AI generated":
-    model_label = f" \u00b7 model {brief_model_id}" if brief_model_id else ""
-    brief_source_label = f"AI generated{model_label} \u00b7 brief time {brief_generated_at}"
-else:
-    brief_source_label = f"Rule template \u00b7 brief time {brief_generated_at or 'not yet generated'}"
-
 st.title("Market Overview")
-st.caption("Fetching can run multiple times/day; the LLM brief defaults to once/day. This page only reads the already-generated latest_brief.md.")
-st.caption(f"Current data source: {source_mode}")
-st.warning(DISCLAIMER)
+df, source_mode = load_selected_articles()
+end = pd.Timestamp(df.attrs["as_of"])
+sector_df = sector_metrics(df, data_source=source_mode)
+sector_df = sector_df[sector_df["article_count"].gt(0)]
+day = day_comparison(df, source_mode, end)
+coverage = day["coverage"]
+market = market_from_sectors(sector_df, coverage["attention"])
+scores = {key: value for key, value in market.items() if value is not None}
 
-metric_col1, metric_col2, metric_col3, metric_col4 = st.columns(4)
-metric_col1.metric("Articles in window", f"{len(df):,}")
-metric_col2.metric(
-    "Publishers covered",
-    f"{distinct_value_count(df['publisher'] if 'publisher' in df else df.get('source', []), df.get('source', [])):,}",
-)
-metric_col3.metric("Data window", f"last {WORKING_SET_DAYS} days")
-metric_col4.metric(
-    "Data updated at",
-    fmt_time_short(data_updated_at),
-    help=f"Full timestamp: {fmt_time(data_updated_at)}; refreshes with every fetch.",
-)
+st.caption(f"{source_mode} · {WORKING_SET_DAYS}-day coverage · Latest collection: {fmt_time(df['collected_at'].max())}")
+articles, events, publishers, sectors = st.columns(4)
+articles.metric("Articles", f"{len(df):,}", border=True)
+events.metric("Distinct events", f"{df['event_id'].fillna(df['article_id']).nunique():,}", border=True)
+publishers.metric("Publishers", f"{distinct_value_count(df['publisher'], df['source']):,}", border=True)
+sectors.metric("Covered sectors", f"{len(sector_df)} / 11", border=True)
 
-left_col, right_col = st.columns([1.05, 0.95])
-with left_col:
-    render_radar(market_scores, "Overall Market Sentiment Radar")
-    st.subheader("Market-Level Six-Dimension Scores")
-    market_score_values = {
-        METRIC_LABELS[column]: round(float(market_scores[column]), 1) for column in METRIC_COLUMNS
-    }
-    st.plotly_chart(
-        metric_bar_chart(
-            market_score_values,
-            color=[METRIC_ACCENT_COLORS[column] for column in METRIC_COLUMNS],
-            height=260,
-        ),
-        use_container_width=True,
-        theme=None,
+left, right = st.columns([1, 1.1], gap="large")
+with left:
+    st.subheader(f"Last {WORKING_SET_DAYS} days")
+    if not sector_df.empty:
+        st.caption("Equal weight per covered sector · 0–100 scale")
+        render_radar(scores, "")
+    else:
+        st.info("Only unmapped news is available. See market drivers below.")
+
+with right:
+    st.subheader("Last 24 hours")
+    st.caption(
+        f"{len(day['articles']):,} articles · {coverage['event_count_24h']:,} events · "
+        f"{coverage['publisher_count_24h']:,} publishers"
     )
-
-with right_col:
-    st.subheader("Daily Market Brief")
-    st.caption(brief_source_label)
-    if brief_content:
-        snapshot_id = str(brief_meta.get("data_snapshot_id", ""))
-        brief_article_count = snapshot_id.split("|")[-1] if snapshot_id.count("|") >= 2 else ""
-        window_label = (
-            f"{fmt_iso_short(brief_meta.get('data_window_start'))} \u2013 "
-            f"{fmt_iso_short(brief_meta.get('data_window_end'))} UTC"
-        )
-        count_label = f"{brief_article_count} articles" if brief_article_count else "articles in window at generation time"
-        st.info(
-            f"This brief is based on {count_label} (window {window_label}), "
-            f"generated at {fmt_iso_short(brief_generated_at)}; "
-            f"the rest of this page reflects the current live window ({len(df):,} articles), "
-            "so numbers may differ from the brief."
-        )
-    with st.container(height=600, border=True):
-        if brief_content:
-            st.markdown(brief_content)
-        else:
-            st.info(
-                "No latest_brief.md yet. The fetch pipeline generates it automatically at the daily "
-                "generation time; you can also confirm a manual regeneration in the sidebar."
+    if day["articles"].empty:
+        st.info("No coverage in this window. Missing scores are not zeros.")
+    elif not day["previous_count"]:
+        st.info("Previous 24 hours: insufficient coverage to calculate changes.")
+    else:
+        st.caption(f"Change in points vs. previous 24 hours ({day['previous_count']:,} articles).")
+    for group in (METRIC_COLUMNS[:3], METRIC_COLUMNS[3:]):
+        for slot, key in zip(st.columns(3), group, strict=True):
+            value, delta = day["scores"][key], day["deltas"][key]
+            slot.metric(
+                METRIC_LABELS[key], "—" if value is None else f"{value:.1f}",
+                delta=None if delta is None else f"{delta:+.1f} pts", delta_color="off",
             )
+    if coverage["attention"] is None:
+        st.caption(
+            f"Attention needs recent events and {ATTENTION_MIN_HISTORY_DAYS} comparable days "
+            f"({coverage['history_days']} available)."
+        )
+    else:
+        st.caption("Attention ranks the latest 24-hour event count against earlier daily snapshots.")
+    if day["movers"]:
+        st.markdown("**Largest sector changes**")
+        changes = [{"Sector": row["sector"], **{
+            METRIC_LABELS[key]: f"{value:+.1f}" for key, value in row["metric_changes"].items()
+        }} for row in day["movers"]]
+        st.dataframe(changes, hide_index=True, width="stretch")
+        st.caption("Sectors with coverage in both windows. Daily sector attention is a relative rank.")
+
+brief = read_latest_brief(source_mode)
+meta = brief["metadata"]
+if brief["content"]:
+    cutoff = pd.to_datetime(meta.get("data_window_end"), utc=True, errors="coerce")
+    current = (
+        meta.get("pipeline_revision") == PIPELINE_REVISION and pd.notna(cutoff)
+        and pd.Timedelta(0) <= end - cutoff < pd.Timedelta(days=1)
+    )
+    heading = "Daily Market Brief" if current else "Archived Market Brief"
+    with st.expander(f"{heading} · {fmt_time(cutoff)}", expanded=False):
+        st.caption(
+            f"{source_mode} · {meta.get('summary_source', 'Rule template')} {meta.get('model_id', '')} · "
+            f"Generated: {meta.get('generated_at_local', meta.get('generated_at', 'unknown'))}"
+        )
+        if not current:
+            st.warning("A different window or scoring revision was used. This is not a current comparison.")
+        st.markdown(brief["content"])
+else:
+    st.caption("No saved brief for this source. The analysis above uses articles only.")
 
 st.subheader("Sector Heatmap")
 heatmap_mode = st.radio(
@@ -190,10 +187,11 @@ heatmap_mode = st.radio(
     horizontal=True,
     key="market_heatmap_color_mode",
 )
-render_sector_heatmap(
-    sector_df,
-    color_mode="relative" if heatmap_mode == "Cross-sectional (relative)" else "absolute",
-)
+if not sector_df.empty:
+    render_sector_heatmap(
+        sector_df,
+        color_mode="relative" if heatmap_mode == "Cross-sectional (relative)" else "absolute",
+    )
 
 driver_title = st.empty()
 driver_window_mode = st.radio(
@@ -210,6 +208,7 @@ drivers = top_driver_articles(
     limit=5,
     window_hours=requested_driver_window,
     min_events=DRIVER_MIN_EVENTS,
+    reference_time=end,
 )
 if driver_window_mode == "Last 48 hours":
     actual_driver_window = int(drivers.attrs.get("driver_window_hours", DRIVER_WINDOW_HOURS))

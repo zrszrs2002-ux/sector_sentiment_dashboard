@@ -15,12 +15,15 @@ import html
 import re
 import sys
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from time import struct_time
 from time import perf_counter
 from typing import Any
+
+from filelock import FileLock, Timeout
 
 try:
     import feedparser
@@ -68,7 +71,7 @@ class FeedConfig:
 def require_dependencies() -> None:
     if feedparser is None or requests is None:
         raise RuntimeError(
-            "Missing RSS fetch dependencies. Run `pip install -r requirements.txt` first "
+            "Missing RSS fetch dependencies. Run `python setup_env.py` first "
             "to make sure feedparser and requests are installed."
         )
 
@@ -351,7 +354,16 @@ def merge_raw_records(existing: list[dict[str, str]], fetched: list[dict[str, st
 
 
 def collect_rss_news(process: bool = True) -> dict[str, Any]:
-    """Fetch all configured RSS sources and refresh processed real-news output."""
+    """Serialize read/merge/publish across scheduled runs and dashboard sessions."""
+    RAW_ARTICLES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with FileLock(str(RAW_ARTICLES_PATH) + ".lock", timeout=0):
+            return _collect_rss_news(process)
+    except Timeout as exc:
+        raise RuntimeError("Another news refresh is already running.") from exc
+
+
+def _collect_rss_news(process: bool) -> dict[str, Any]:
     collection_started = perf_counter()
     require_dependencies()
     feed_configs = build_feed_configs()
@@ -360,13 +372,17 @@ def collect_rss_news(process: bool = True) -> dict[str, Any]:
     successful_feed_count = 0
     source_stats: dict[str, dict[str, Any]] = {}
 
-    for feed_config in feed_configs:
+    # Bounded parallel network I/O; map preserves configured order for merges.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        responses = list(pool.map(fetch_feed, feed_configs))
+    for feed_config, (records, error) in zip(feed_configs, responses, strict=True):
         stats = source_stats.setdefault(
             feed_config.source,
             {"source": feed_config.source, "feed_attempts": 0, "successful_feeds": 0, "fetched_count": 0},
         )
         stats["feed_attempts"] += 1
-        records, error = fetch_feed(feed_config)
+        if not records and not error:
+            error = "No usable articles."
         if error:
             failures.append({"source": feed_config.source, "url": feed_config.url, "error": error})
         if records:
@@ -377,9 +393,10 @@ def collect_rss_news(process: bool = True) -> dict[str, Any]:
 
     feed_elapsed_seconds = perf_counter() - collection_started
 
-    existing_records = read_existing_raw_records()
+    all_failed = successful_feed_count == 0
+    existing_records = read_existing_raw_records() if not all_failed else []
     merged_records, new_record_count, merged_context_count, new_records = merge_raw_records(existing_records, fetched_records)
-    if merged_records:
+    if new_record_count or merged_context_count:
         write_article_csv(RAW_ARTICLES_PATH, merged_records)
 
     processed_count = 0
@@ -396,8 +413,10 @@ def collect_rss_news(process: bool = True) -> dict[str, Any]:
         "comparisons": [],
     }
     processed_records_for_stats: list[dict[str, str]] = []
-    if process and merged_records:
-        process_result = process_articles_incremental(RAW_ARTICLES_PATH, REAL_PROCESSED_ARTICLES_PATH, new_records)
+    if process and not all_failed and merged_records:
+        process_result = process_articles_incremental(
+            RAW_ARTICLES_PATH, REAL_PROCESSED_ARTICLES_PATH, new_records, persist=False
+        )
         from src.fulltext_fetcher import fetch_and_rescore_fulltext, sync_fulltext_to_raw
 
         fulltext_result_with_records = fetch_and_rescore_fulltext(process_result["records"])
@@ -406,11 +425,11 @@ def collect_rss_news(process: bool = True) -> dict[str, Any]:
         if fulltext_result["rescored_count"]:
             sync_fulltext_to_raw(merged_records, final_records)
             write_article_csv(RAW_ARTICLES_PATH, merged_records)
-            write_pipeline_outputs(
-                REAL_PROCESSED_ARTICLES_PATH,
-                final_records,
-                data_source_for_output_path(REAL_PROCESSED_ARTICLES_PATH),
-            )
+        # Publish only the final version, never an intermediate summary-only snapshot.
+        write_pipeline_outputs(
+            REAL_PROCESSED_ARTICLES_PATH, final_records,
+            data_source_for_output_path(REAL_PROCESSED_ARTICLES_PATH),
+        )
         processed_count = len(final_records)
         processed_records_for_stats = final_records
         incremental_new_count = int(process_result["new_count"])
@@ -427,7 +446,6 @@ def collect_rss_news(process: bool = True) -> dict[str, Any]:
             )
             print(raw_size_warning)
 
-    all_failed = successful_feed_count == 0
     publisher_counts: Counter[str] = Counter()
     for record in processed_records_for_stats:
         publisher_counts.update(
@@ -453,7 +471,7 @@ def collect_rss_news(process: bool = True) -> dict[str, Any]:
         "publisher_top15": publisher_counts.most_common(15),
         "feed_elapsed_seconds": round(feed_elapsed_seconds, 3),
         "total_elapsed_seconds": round(perf_counter() - collection_started, 3),
-        "message": "All RSS sources failed to fetch; demo data was kept as a fallback." if all_failed else "",
+        "message": "No feed returned usable news. Previous data, snapshots and brief were preserved." if all_failed else "",
     }
 
 
@@ -464,10 +482,15 @@ def main() -> None:
 
     try:
         result = collect_rss_news(process=not args.no_process)
-    except RuntimeError as exc:
+    except (RuntimeError, OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
 
+    if result["all_failed"]:
+        print(result["message"], file=sys.stderr)
+        for failure in result["failures"][:10]:
+            print(f"- {failure['source']}: {failure['error']}", file=sys.stderr)
+        raise SystemExit(1)
     print(
         "RSS fetch complete: "
         f"{result['feed_count']} feeds total, "
@@ -479,8 +502,6 @@ def main() -> None:
         f"{result['raw_total_count']} raw total, "
         f"{result['processed_count']} processed."
     )
-    if result["all_failed"]:
-        print(result["message"])
     print(f"Incremental processing: {result['incremental_new_count']} new this run, {result['reused_count']} reused.")
     if result.get("fulltext_result"):
         fulltext = result["fulltext_result"]

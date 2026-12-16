@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pandas as pd
 
 from src.driver_analysis import collapse_articles_by_event, top_driver_articles
-from src.event_clustering import cluster_articles, event_groups
+from src.event_clustering import cluster_articles, cluster_articles_incremental, event_groups
 from src.scoring import calculate_risk_intensity
 from src.sentiment_model import ArticleSentiment
 from src.topic_risk_tagger import tag_article
@@ -92,6 +92,18 @@ class SignalQualityTests(unittest.TestCase):
         records = [event_record("positive", 0, 0.8), event_record("negative", 1, -0.8)]
         result = cluster_articles(records, engine="lexical")
         self.assertEqual(len(event_groups(result.records)), 2)
+
+    def test_reweighting_preserves_unchanged_event_id_not_stale_representative(self):
+        archived = [
+            {**event_record("a", 0), "event_id": "a", "agg_weight": "0.3"},
+            {**event_record("b", 1), "event_id": "a", "agg_weight": "1.0"},
+        ]
+        result = cluster_articles_incremental(archived, [event_record("c", 96)], engine="lexical")
+        self.assertEqual([r["event_id"] for r in result.records], ["a", "a", "c"])
+        shown = collapse_articles_by_event(pd.DataFrame(result.records))
+        self.assertEqual(shown.loc[shown.event_id.eq("a"), "article_id"].tolist(), ["b"])
+        rebuilt = cluster_articles(archived, engine="lexical")
+        self.assertEqual({r["event_id"] for r in rebuilt.records}, {"b"})
 
     def test_source_count_splits_semicolon_and_ignores_stale_count(self) -> None:
         df = pd.DataFrame(

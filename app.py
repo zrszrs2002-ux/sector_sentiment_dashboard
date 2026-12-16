@@ -33,10 +33,7 @@ from src.sentiment_model import sentiment_backend_status
 
 BASE_DIR = Path(__file__).resolve().parent
 
-st.sidebar.title("Sector Financial Sentiment Radar")
-st.sidebar.caption("Public financial news sentiment monitoring tool")
-st.sidebar.info(DISCLAIMER)
-st.sidebar.caption(sentiment_backend_status())
+st.sidebar.subheader("Sector sentiment")
 
 real_available = has_real_articles()
 source_options = [REAL_DATA_LABEL, DEMO_DATA_LABEL]
@@ -47,10 +44,7 @@ if st.session_state["data_source_mode"] not in source_options:
 if not real_available and st.session_state["data_source_mode"] == REAL_DATA_LABEL:
     st.session_state["data_source_mode"] = DEMO_DATA_LABEL
 if not real_available:
-    st.sidebar.warning(
-        "Real news data is empty or unreadable, so Demo data is used by default. "
-        "Click \u201cFetch latest news\u201d and then switch to real news."
-    )
+    st.sidebar.warning("No readable real-news archive. Fetch latest news, then switch to Real news.")
 
 st.sidebar.radio(
     "Data source",
@@ -68,11 +62,11 @@ if st.sidebar.button("Fetch latest news", type="primary"):
         except Exception as exc:  # noqa: BLE001 - UI layer needs a readable error message
             st.sidebar.error(f"RSS fetch failed: {exc}")
         else:
-            if result["all_failed"] and result["processed_count"] == 0:
+            if result["all_failed"]:
                 st.sidebar.warning(result["message"])
             else:
                 st.sidebar.success(
-                    "Fetch complete: "
+                    f"Fetch complete: {result['successful_feed_count']}/{result['feed_count']} feeds, "
                     f"{result['new_record_count']} new, "
                     f"{result['merged_context_count']} merged duplicate contexts, "
                     f"{result['processed_count']} real news articles in total."
@@ -104,10 +98,13 @@ if st.session_state.get("confirm_force_brief"):
             st.sidebar.error("Incorrect access PIN; brief generation was not called.")
         else:
             with st.spinner("Regenerating the daily market brief..."):
-                result = generate_daily_brief(
-                    source_mode=st.session_state.get("data_source_mode", REAL_DATA_LABEL),
-                    force=True,
-                )
+                try:
+                    result = generate_daily_brief(
+                        source_mode=st.session_state.get("data_source_mode", REAL_DATA_LABEL),
+                        force=True,
+                    )
+                except (OSError, ValueError) as exc:
+                    result = {"status": "failed", "message": f"Brief generation failed: {exc}"}
             st.session_state["confirm_force_brief"] = False
             if result.get("status") == "generated":
                 st.sidebar.success(result.get("message", "Brief generated."))
@@ -115,6 +112,10 @@ if st.session_state.get("confirm_force_brief"):
                 st.sidebar.warning(result.get("message", "Brief was not generated."))
     if st.sidebar.button("Cancel regeneration"):
         st.session_state["confirm_force_brief"] = False
+
+st.sidebar.caption(sentiment_backend_status())
+st.sidebar.divider()
+st.sidebar.caption(DISCLAIMER)
 
 pages = {
     "Core Dashboard": [

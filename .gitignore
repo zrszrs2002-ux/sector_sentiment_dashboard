@@ -12,6 +12,11 @@ env/
 .claude/
 data/backups/
 data/evaluation/backups/
+data/annotation/backups/
+data/*.lock
+data/*.tmp
+data/latest_brief_demo.md
+data/briefs/demo/
 
 .DS_Store
 Thumbs.db

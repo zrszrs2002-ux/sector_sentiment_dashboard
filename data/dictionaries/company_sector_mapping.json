@@ -52,19 +52,19 @@
 
     {"company": "BHP", "ticker": "BHP", "sector": "Materials", "aliases": ["BHP"]},
     {"company": "Freeport-McMoRan", "ticker": "FCX", "sector": "Materials", "aliases": ["Freeport-McMoRan", "Freeport McMoRan"]},
-    {"company": "Dow", "ticker": "DOW", "sector": "Materials", "aliases": ["Dow", "Dow Inc"]}
+    {"company": "Dow", "ticker": "DOW", "sector": "Materials", "aliases": ["Dow Inc", "Dow Chemical"]}
   ],
   "sector_keywords": {
-    "Technology": ["AI", "cloud", "chip", "semiconductor", "software", "server"],
-    "Communication Services": ["advertising", "streaming", "subscriber", "telecom", "platform"],
-    "Consumer Discretionary": ["consumer spending", "auto demand", "restaurant", "retail traffic", "online sales"],
-    "Consumer Staples": ["essential goods", "groceries", "staples", "pricing power", "membership"],
-    "Financials": ["bank", "credit", "loan", "capital markets", "net interest income"],
-    "Healthcare": ["drug", "clinical trial", "managed care", "healthcare", "pricing rules"],
-    "Industrials": ["machinery", "aircraft", "delivery delays", "infrastructure", "orders"],
-    "Energy": ["oil", "crude", "gas", "cash flow", "geopolitical supply"],
-    "Utilities": ["dividend", "renewable", "rate case", "yield", "financing costs"],
-    "Real Estate": ["REIT", "leasing", "property", "warehouse demand", "refinancing"],
-    "Materials": ["copper", "chemical", "iron ore", "commodity", "mining"]
+    "Technology": ["AI", "OpenAI", "artificial intelligence", "cloud", "chip", "chips", "chipmaker", "semiconductor", "semiconductors", "software", "server", "servers", "memory maker", "cybersecurity", "GPU", "GPUs"],
+    "Communication Services": ["advertising", "streaming", "subscriber", "telecom", "broadband", "social media", "wireless carrier"],
+    "Consumer Discretionary": ["consumer spending", "auto demand", "automaker", "electric vehicles", "restaurant", "restaurants", "retail traffic", "online sales", "ecommerce", "apparel", "hotel", "hotels"],
+    "Consumer Staples": ["essential goods", "groceries", "grocery", "staples", "supermarket", "beverage", "household products", "packaged food"],
+    "Financials": ["bank", "banks", "banking", "credit", "loan", "loans", "capital markets", "net interest income", "ETF", "ETFs", "index fund", "hedge fund", "dividend stocks", "dividend portfolio", "asset management", "insurance", "brokerage"],
+    "Healthcare": ["drug", "drugs", "clinical trial", "managed care", "healthcare", "biotech", "pharmaceutical", "health insurer", "medical devices", "FDA"],
+    "Industrials": ["machinery", "aircraft", "airline", "airlines", "aerospace", "railroad", "freight", "logistics", "defense stocks", "construction equipment"],
+    "Energy": ["oil", "crude", "natural gas", "petroleum", "refinery", "drilling", "LNG", "oilfield"],
+    "Utilities": ["electricity", "electric utility", "electric utilities", "power grid", "power company", "renewable energy", "rate case", "utility stocks"],
+    "Real Estate": ["REIT", "REITs", "leasing", "property", "real estate", "commercial landlord", "housing market", "warehouse demand"],
+    "Materials": ["copper", "chemical", "chemicals", "iron ore", "mining", "steel", "aluminum"]
   }
 }
