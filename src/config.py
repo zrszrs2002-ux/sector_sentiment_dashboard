@@ -290,7 +290,7 @@ PIPELINE_REVISION = "r5"
 
 LLM_ENABLED = True
 # The runtime attempts candidates in order; models.list is logging context only.
-LLM_MODEL_BRIEF_CANDIDATES = ["gpt-5.6-terra", "gpt-5.5"]
+LLM_MODEL_BRIEF_CANDIDATES = ["gpt-6-luna", "gpt-5.5"]
 LLM_CANDIDATE_RATE_LIMIT_RETRY_SECONDS = 5
 # Reserved task-specific defaults for the upcoming sector-summary and chat features.
 LLM_MODEL_SECTOR_SUMMARY = "gpt-5.6-luna"

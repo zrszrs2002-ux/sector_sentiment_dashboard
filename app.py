@@ -24,7 +24,7 @@ st.set_page_config(
     layout="wide",
 )
 
-from src.config import DISCLAIMER, get_demo_pin
+from src.config import DISCLAIMER, LLM_MODEL_BRIEF_CANDIDATES, get_demo_pin
 from src.data_loader import DEMO_DATA_LABEL, REAL_DATA_LABEL, has_real_articles
 from src.brief_generator import generate_daily_brief
 from src.news_collector import collect_rss_news
@@ -85,6 +85,7 @@ if st.sidebar.button("Fetch latest news", type="primary", icon=":material/refres
 
 render_cutoff_selector(st.session_state["data_source_mode"])
 
+st.sidebar.caption(f"Preferred brief model · {LLM_MODEL_BRIEF_CANDIDATES[0]}")
 if st.sidebar.button("Regenerate brief now", icon=":material/article:", width="stretch"):
     st.session_state["confirm_force_brief"] = True
 
