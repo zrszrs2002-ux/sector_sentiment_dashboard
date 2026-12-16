@@ -34,6 +34,13 @@ from src.sentiment_model import ArticleSentiment
 
 WeightGroup = Mapping[str, Mapping[str, float]]
 
+# The scalar collector and the batched dashboard must use the same fields in the same order.
+ARTICLE_FORMULA_TERMS = {
+    "optimism": ("p_positive", "b_bull", "g_growth"),
+    "fear": ("p_negative", "b_bear", "s_shock"),
+    "uncertainty": ("p_neutral", "entropy_norm", "k_unc"),
+}
+
 
 def clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
     return max(low, min(high, value))
@@ -90,36 +97,12 @@ def calculate_article_formula_values(
     weights: WeightGroup | None = None,
 ) -> dict[str, float]:
     resolved = resolve_weights(weights)
-    optimism_weights = resolved["optimism"]
-    fear_weights = resolved["fear"]
-    uncertainty_weights = resolved["uncertainty"]
-
-    optimism = 100 * clamp(
-        optimism_weights["p_positive"] * p_positive
-        + optimism_weights["b_bull"] * float(components.get("b_bull", 0.0))
-        + optimism_weights["g_growth"] * float(components.get("g_growth", 0.0)),
-        0.0,
-        1.0,
-    )
-    fear = 100 * clamp(
-        fear_weights["p_negative"] * p_negative
-        + fear_weights["b_bear"] * float(components.get("b_bear", 0.0))
-        + fear_weights["s_shock"] * float(components.get("s_shock", 0.0)),
-        0.0,
-        1.0,
-    )
-    uncertainty = 100 * clamp(
-        uncertainty_weights["p_neutral"] * p_neutral
-        + uncertainty_weights["entropy_norm"] * float(components.get("entropy_norm", 0.0))
-        + uncertainty_weights["k_unc"] * float(components.get("k_unc", 0.0)),
-        0.0,
-        1.0,
-    )
-    return {
-        "optimism": optimism,
-        "fear": fear,
-        "uncertainty": uncertainty,
-    }
+    inputs = dict(components, p_positive=p_positive, p_neutral=p_neutral, p_negative=p_negative)
+    scores = {}
+    for metric, terms in ARTICLE_FORMULA_TERMS.items():
+        value = sum(resolved[metric][term] * float(inputs.get(term, 0)) for term in terms)
+        scores[metric] = 100 * clamp(value, 0.0, 1.0)
+    return scores
 
 
 def calculate_uncertainty(
@@ -147,7 +130,8 @@ def formula_values_from_record(
 ) -> dict[str, float]:
     def numeric(name: str) -> float:
         try:
-            return float(record.get(name, 0) or 0)
+            value = float(record.get(name, 0) or 0)
+            return value if math.isfinite(value) else 0.0
         except (TypeError, ValueError):
             return 0.0
 

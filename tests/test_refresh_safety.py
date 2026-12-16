@@ -43,6 +43,38 @@ class RefreshSafetyTests(unittest.TestCase):
         self.fetch = stack.enter_context(patch.object(rss, "fetch_feed", return_value=([], "timeout")))
         self.model = stack.enter_context(patch.object(briefs, "generate_llm_brief", return_value={"content": "test"}))
 
+    def test_explicit_replay_reads_only_a_known_brief_of_the_right_source(self):
+        archive = briefs.BRIEF_ARCHIVE_DIR
+        archive.mkdir()
+        for date, end, generated, source, title in [
+            ("2026-12-10", 10, 10, REAL_DATA_LABEL, "Older"),
+            ("2026-12-13", 14, 14, REAL_DATA_LABEL, "Matched"),
+            ("2026-12-14", 13, 14, REAL_DATA_LABEL, "Earlier window"),
+            ("2026-12-15", 15, 15, DEMO_DATA_LABEL, "Demo"),
+            ("2026-12-16", 16, 19, REAL_DATA_LABEL, "Published later"),
+            ("2026-12-17", 19, 17, REAL_DATA_LABEL, "Later cutoff"),
+        ]:
+            (archive / f"{date}.md").write_text(
+                f"---\ndata_source: {source}\ndata_window_end: 2026-12-16T{end}:00:00Z\n"
+                f"generated_at: 2026-12-16T{generated}:00:00Z\n---\n{title}", encoding="utf-8-sig",
+            )
+        (archive / "2026-12-18.md").write_bytes(b"\xff\x00")
+        result = briefs.read_brief_as_of(REAL_DATA_LABEL, self.now)
+        self.assertEqual(result["content"], "Matched")
+        self.assertFalse(briefs.read_brief_as_of(REAL_DATA_LABEL, self.now - timedelta(days=1))["content"])
+        self.model.assert_not_called()
+        self.assertFalse(briefs.LATEST_BRIEF_PATH.exists())
+
+    def test_unreadable_latest_brief_does_not_trigger_automatic_generation(self):
+        briefs.LATEST_BRIEF_PATH.write_bytes(b"\xff")
+        with patch.object(briefs, "BRIEF_GENERATION_HOUR_LOCAL", 0), \
+             patch.object(briefs, "load_articles", return_value=pd.DataFrame([sample(self.now)])):
+            result = briefs.generate_daily_brief()
+        self.assertEqual(result["status"], "skipped")
+        self.assertIn("verify", result["message"])
+        self.model.assert_not_called()
+        self.assertEqual(briefs.LATEST_BRIEF_PATH.read_bytes(), b"\xff")
+
     def test_total_outage_preserves_history_then_all_duplicate_feed_is_not_an_outage(self):
         article = {key: str(value) for key, value in sample(self.now).items()}
         article["url"] = "https://example.org/a"

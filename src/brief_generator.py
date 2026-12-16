@@ -41,19 +41,51 @@ def _brief_path(source_mode: str) -> Path:
     return LATEST_BRIEF_PATH
 
 
-def read_latest_brief(source_mode: str = REAL_DATA_LABEL) -> dict[str, object]:
-    path = _brief_path(source_mode)
-    if not path.exists() or path.stat().st_size == 0:
+def _read_brief_file(path: Path, source_mode: str) -> dict:
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
         return {"metadata": {}, "content": ""}
-    text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return {"metadata": {}, "content": "", "unreadable": True}
     metadata, content = _parse_front_matter(text)
     if metadata.get("data_source") != source_mode:
         return {"metadata": {}, "content": ""}
     return {"metadata": metadata, "content": content}
 
 
+def read_latest_brief(source_mode: str = REAL_DATA_LABEL) -> dict:
+    return _read_brief_file(_brief_path(source_mode), source_mode)
+
+
+def read_brief_as_of(source_mode: str, end: datetime) -> dict:
+    """Select by actual UTC window and publication time, not the local date in a filename."""
+    archive = BRIEF_ARCHIVE_DIR / "demo" if source_mode == DEMO_DATA_LABEL else BRIEF_ARCHIVE_DIR
+    best = {"metadata": {}, "content": ""}
+    newest = None
+    for path in (_brief_path(source_mode), *archive.glob("????-??-??.md")):
+        candidate = _read_brief_file(path, source_mode)
+        if not candidate["content"]:
+            continue
+        meta = candidate["metadata"]
+        try:
+            cutoff = datetime.fromisoformat(meta["data_window_end"])
+            generated = datetime.fromisoformat(meta["generated_at"])
+        except (KeyError, ValueError):
+            continue
+        if not cutoff.tzinfo or not generated.tzinfo or max(cutoff, generated) > end:
+            continue
+        if newest is None or (cutoff, generated) > newest:
+            newest = (cutoff, generated)
+            best = candidate
+    return best
+
+
 def _latest_generated_for_date(brief_date: str, source_mode: str) -> bool:
-    metadata = read_latest_brief(source_mode).get("metadata", {})
+    latest = read_latest_brief(source_mode)
+    if latest.get("unreadable"):
+        raise ValueError("Cannot verify the previous brief; automatic regeneration skipped.")
+    metadata = latest.get("metadata", {})
     if not isinstance(metadata, dict):
         return False
     return metadata.get("brief_date") == brief_date and not metadata.get("data_snapshot_id", "").endswith("|0")
@@ -102,7 +134,11 @@ def _generate_daily_brief(source_mode: str, force: bool) -> dict[str, str]:
         print(message)
         return {"status": "skipped", "message": message}
 
-    if not force and _latest_generated_for_date(brief_date, source_mode):
+    try:
+        already_generated = not force and _latest_generated_for_date(brief_date, source_mode)
+    except ValueError as exc:
+        return {"status": "skipped", "message": str(exc)}
+    if already_generated:
         message = "Today's brief has already been generated; skipping. Fetching and brief generation stay decoupled."
         print(message)
         return {"status": "skipped", "message": message}

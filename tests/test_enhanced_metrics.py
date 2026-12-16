@@ -23,6 +23,30 @@ from src.ui_helpers import _HEATMAP_COLOR_SCALES, heatmap_color_values
 
 
 class EnhancedMetricTests(unittest.TestCase):
+    def test_batched_formula_matches_single_records_without_copying_text_to_dicts(self):
+        from src.aggregation import apply_article_formula
+        from src.scoring import formula_values_from_record
+
+        frame = pd.DataFrame([
+            dict(p_positive=0.4, p_negative=0.1, p_neutral=0.5, b_bull=0.7, b_bear=0.6,
+                 entropy_norm=0.91, k_unc=0.6, g_growth=0.4, s_shock=0.5),
+            dict(p_positive="bad", p_negative=0.8, p_neutral=0.2, b_bear=None),
+            dict(p_positive=1.2, p_negative=-0.2, p_neutral=float("nan"), b_bull=1.0),
+        ], index=[11, 5, 21]).assign(body_text="unused" * 200)
+        frame.attrs["as_of"] = "2026-07-22T12:00:00Z"
+        for weights in [BASELINE_WEIGHTS, ENHANCED_WEIGHTS]:
+            expected = pd.DataFrame(
+                [formula_values_from_record(row, weights) for row in frame.to_dict("records")], index=frame.index
+            )
+            self.assertEqual(expected.iloc[-1].uncertainty, 0)
+            with patch.object(pd.DataFrame, "to_dict", side_effect=AssertionError("Full-frame conversion")):
+                scores = apply_article_formula(frame, weights)
+            pd.testing.assert_frame_equal(scores[expected.columns], expected)
+            self.assertEqual(scores.attrs, frame.attrs)
+            self.assertNotIn("fear", frame.columns)
+        sparse = apply_article_formula(frame[["p_positive"]], BASELINE_WEIGHTS)
+        self.assertEqual(sparse.fear.tolist(), [0, 0, 0])
+
     def setUp(self) -> None:
         now = pd.Timestamp.now(tz="UTC")
         components = {

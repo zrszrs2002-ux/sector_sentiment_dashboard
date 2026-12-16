@@ -89,6 +89,8 @@ if st.sidebar.button("Regenerate brief now", icon=":material/article:", width="s
     st.session_state["confirm_force_brief"] = True
 
 if st.session_state.get("confirm_force_brief"):
+    if st.session_state.get("replay_as_of"):
+        st.sidebar.info("Regeneration uses current news, not the selected historical cutoff.")
     st.sidebar.warning(
         "Confirming will bypass the daily gate and call the brief generation pipeline; "
         "if OPENAI_API_KEY is available this may incur API costs."

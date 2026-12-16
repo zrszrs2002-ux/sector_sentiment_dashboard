@@ -17,7 +17,7 @@ from src.config import (
     SECTORS,
 )
 from src.rss_sources import distinct_value_count
-from src.scoring import WeightGroup, formula_values_from_record, resolve_weights
+from src.scoring import ARTICLE_FORMULA_TERMS, WeightGroup, resolve_weights
 
 
 WEIGHT_COLUMN = "agg_weight"
@@ -171,10 +171,15 @@ def apply_article_formula(df: pd.DataFrame, weights: WeightGroup | None = None) 
     if df.empty:
         return df.copy()
     recalculated = df.copy()
-    values = [formula_values_from_record(row, weights) for row in recalculated.to_dict("records")]
-    formula_df = pd.DataFrame(values, index=recalculated.index)
-    for column in ["optimism", "fear", "uncertainty"]:
-        recalculated[column] = formula_df[column]
+    resolved = resolve_weights(weights)
+    for metric, terms in ARTICLE_FORMULA_TERMS.items():
+        score = np.zeros(len(df), dtype=float)
+        for term in terms:
+            coefficient = resolved[metric][term]
+            if term in df and coefficient:
+                values = pd.to_numeric(df[term], errors="coerce").to_numpy(dtype=float, na_value=0.0)
+                score += coefficient * np.where(np.isfinite(values), values, 0.0)
+        recalculated[metric] = np.clip(score, 0.0, 1.0) * 100
     return recalculated
 
 

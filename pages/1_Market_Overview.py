@@ -4,7 +4,7 @@ import streamlit as st
 
 from src.aggregation import event_keys, market_from_sectors, sector_metrics
 from src.brief_builder import day_comparison, prior_observation
-from src.brief_generator import read_latest_brief
+from src.brief_generator import read_brief_as_of, read_latest_brief
 from src.config import (
     ATTENTION_MIN_HISTORY_DAYS,
     PIPELINE_REVISION,
@@ -191,14 +191,17 @@ if day["movers"]:
     st.dataframe(changes, hide_index=True, width="stretch")
     st.caption("Sectors with coverage in both windows. Daily sector attention is a relative rank.")
 
-brief = read_latest_brief(source_mode)
+replaying = bool(st.session_state.get("replay_as_of"))
+brief = read_brief_as_of(source_mode, end) if replaying else read_latest_brief(source_mode)
 meta = brief["metadata"]
 cutoff = pd.to_datetime(meta.get("data_window_end"), utc=True, errors="coerce")
-if st.session_state.get("replay_as_of") and (pd.isna(cutoff) or cutoff > end):
+if brief.get("unreadable"):
+    st.warning("The saved brief could not be read. Article scores remain available.")
+elif replaying and not brief["content"]:
     st.caption("No saved brief at this cutoff. Later briefs are hidden during replay.")
 elif brief["content"]:
     current = (
-        meta.get("pipeline_revision") == PIPELINE_REVISION and pd.notna(cutoff)
+        not replaying and meta.get("pipeline_revision") == PIPELINE_REVISION and pd.notna(cutoff)
         and pd.Timedelta(0) <= end - cutoff < pd.Timedelta(days=1)
     )
     heading = "Daily Market Brief" if current else "Archived Market Brief"
@@ -208,7 +211,7 @@ elif brief["content"]:
             f"Generated: {meta.get('generated_at_local', meta.get('generated_at', 'unknown'))}"
         )
         if not current:
-            st.warning("A different window or scoring revision was used. This is not a current comparison.")
+            st.warning("Saved brief, not a new analysis. Check its window and scoring revision before comparing.")
         st.markdown(brief["content"])
 else:
     st.caption("No saved brief for this source. The analysis above uses articles only.")
