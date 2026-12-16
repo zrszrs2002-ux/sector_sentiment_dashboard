@@ -135,7 +135,8 @@ def preprocess_records(records: list[dict[str, str]]) -> list[dict[str, str]]:
     """Normalize timestamps and mark duplicate URLs, exact titles, and highly similar titles."""
     processed: list[dict[str, str]] = []
     seen_urls: set[str] = set()
-    seen_titles: dict[str, str] = {}
+    seen_titles: set[str] = set()
+    prefixes: dict[tuple[str, ...], list[str]] = {}
 
     for raw_record in records:
         record = ensure_article_columns(raw_record)
@@ -144,6 +145,7 @@ def preprocess_records(records: list[dict[str, str]]) -> list[dict[str, str]]:
 
         url_key = str(record.get("url", "")).strip().lower()
         title_key = normalize_title(record.get("title", ""))
+        prefix = tuple(title_key.split()[:SIMILAR_PREFIX_TOKEN_COUNT])
 
         dedup_reason = "unique"
         if url_key and url_key in seen_urls:
@@ -151,7 +153,9 @@ def preprocess_records(records: list[dict[str, str]]) -> list[dict[str, str]]:
         elif title_key and title_key in seen_titles:
             dedup_reason = "duplicate"
         else:
-            for previous_title in seen_titles:
+            # is_similar_reprint requires the same first N tokens. Index even
+            # titles seen on duplicate URLs: they still affect later articles.
+            for previous_title in prefixes.get(prefix, ()):
                 if is_similar_reprint(title_key, previous_title):
                     dedup_reason = "similar_reprint"
                     break
@@ -161,8 +165,10 @@ def preprocess_records(records: list[dict[str, str]]) -> list[dict[str, str]]:
 
         if url_key:
             seen_urls.add(url_key)
-        if title_key:
-            seen_titles.setdefault(title_key, record["article_id"])
+        if title_key and title_key not in seen_titles:
+            seen_titles.add(title_key)
+            if len(prefix) == SIMILAR_PREFIX_TOKEN_COUNT:
+                prefixes.setdefault(prefix, []).append(title_key)
 
         processed.append(record)
 
@@ -170,14 +176,23 @@ def preprocess_records(records: list[dict[str, str]]) -> list[dict[str, str]]:
 
 
 def read_article_csv(path: Path) -> list[dict[str, str]]:
-    """Read an article CSV file."""
+    """Only missing/empty inputs are empty. Never overwrite unreadable history."""
     if not path.exists() or path.stat().st_size == 0:
         return []
     try:
         with path.open("r", encoding="utf-8-sig", newline="") as file:
-            return list(csv.DictReader(file))
-    except (OSError, csv.Error, UnicodeDecodeError):
-        return []
+            reader = csv.DictReader(file, strict=True)
+            fields = reader.fieldnames or []
+            if "article_id" not in fields or len(set(fields)) != len(fields):
+                raise ValueError(f"{path.name}: invalid article header")
+            rows = []
+            for record in reader:
+                if None in record or None in record.values() or not record["article_id"].strip():
+                    raise ValueError(f"{path.name}: incomplete record at line {reader.line_num}")
+                rows.append(record)
+            return rows
+    except (csv.Error, UnicodeDecodeError) as exc:
+        raise ValueError(f"{path.name} cannot be decoded; refusing to replace it.") from exc
 
 
 def normalize_csv_record(fieldnames: list[str], record: dict[str, object]) -> dict[str, object]:

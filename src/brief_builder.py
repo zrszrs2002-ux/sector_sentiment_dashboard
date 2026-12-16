@@ -8,6 +8,7 @@ import pandas as pd
 from src.aggregation import market_metrics, sector_metrics
 from src.config import BRIEF_WINDOW_HOURS, METRIC_COLUMNS, PIPELINE_REVISION, SECTORS
 from src.daily_snapshots import load_market_snapshots, load_sector_snapshots
+from src.data_loader import analysis_window
 from src.driver_analysis import macro_articles, top_driver_articles
 from src.rss_sources import distinct_value_count
 
@@ -40,9 +41,7 @@ def _window_articles(df: pd.DataFrame, generated_at: datetime) -> tuple[pd.DataF
     start_ts = end_ts - pd.Timedelta(hours=BRIEF_WINDOW_HOURS)
     if df.empty or "published_at" not in df:
         return df.head(0).copy(), start_ts, end_ts
-    working = df.copy()
-    working["published_at"] = pd.to_datetime(working["published_at"], utc=True, errors="coerce")
-    window = working[(working["published_at"] >= start_ts) & (working["published_at"] <= end_ts)].copy()
+    window = analysis_window(df, end_ts, end_ts - start_ts)
     return window, start_ts, end_ts
 
 

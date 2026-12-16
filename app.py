@@ -68,11 +68,11 @@ if st.sidebar.button("Fetch latest news", type="primary"):
         except Exception as exc:  # noqa: BLE001 - UI layer needs a readable error message
             st.sidebar.error(f"RSS fetch failed: {exc}")
         else:
-            if result["all_failed"] and result["processed_count"] == 0:
+            if result["all_failed"]:
                 st.sidebar.warning(result["message"])
             else:
                 st.sidebar.success(
-                    "Fetch complete: "
+                    f"Fetch complete: {result['successful_feed_count']}/{result['feed_count']} feeds, "
                     f"{result['new_record_count']} new, "
                     f"{result['merged_context_count']} merged duplicate contexts, "
                     f"{result['processed_count']} real news articles in total."

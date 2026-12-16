@@ -47,12 +47,14 @@ MARKET_SNAPSHOT_FIELDS = [
 ]
 
 
-def _read_csv(path: Path) -> pd.DataFrame:
+def _read_csv(path: Path, *, strict: bool = False) -> pd.DataFrame:
     if not path.exists() or path.stat().st_size == 0:
         return pd.DataFrame()
     try:
         return pd.read_csv(path)
-    except (OSError, EmptyDataError, ParserError, UnicodeDecodeError):
+    except (OSError, EmptyDataError, ParserError, UnicodeDecodeError) as exc:
+        if strict:
+            raise ValueError(f"Could not read {path.name}; refusing to replace it.") from exc
         return pd.DataFrame()
 
 
@@ -122,7 +124,9 @@ def articles_to_dataframe(records: list[dict[str, str]]) -> pd.DataFrame:
 
 
 def _upsert_rows(path: Path, fieldnames: list[str], rows: list[dict[str, object]], key_fields: list[str]) -> None:
-    existing = _mark_legacy_baseline(_read_csv(path))
+    existing = _mark_legacy_baseline(_read_csv(path, strict=True))
+    if not existing.empty and not set(key_fields).issubset(existing.columns):
+        raise ValueError(f"Invalid snapshot header in {path.name}; refusing to replace it.")
     if existing.empty:
         write_csv_atomic(path, fieldnames, rows)
         return

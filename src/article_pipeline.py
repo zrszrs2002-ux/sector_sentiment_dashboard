@@ -542,7 +542,7 @@ def process_articles(input_path=None, output_path=None) -> list[dict[str, str]]:
     return enriched_records
 
 
-def process_articles_incremental(input_path, output_path, new_raw_records=None) -> dict[str, object]:
+def process_articles_incremental(input_path, output_path, new_raw_records=None, *, persist=True) -> dict[str, object]:
     output_path = Path(output_path)
     raw_records = read_article_csv(input_path)
     existing_records = read_article_csv(output_path)
@@ -575,7 +575,8 @@ def process_articles_incremental(input_path, output_path, new_raw_records=None) 
     cluster_result = cluster_articles_incremental(existing_records, enriched_new_records)
     merged_records = cluster_result.records
 
-    write_pipeline_outputs(output_path, merged_records, data_source_for_output_path(output_path))
+    if persist:
+        write_pipeline_outputs(output_path, merged_records, data_source_for_output_path(output_path))
     new_count = len(enriched_new_records)
     reused_count = len(existing_records)
     print(f"Incremental processing complete: {new_count} new this run, {reused_count} reused.")
