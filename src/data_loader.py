@@ -4,11 +4,13 @@ import numpy as np
 import pandas as pd
 from pandas.errors import EmptyDataError, ParserError
 
+from src.article_rules import refresh_rules
 from src.config import (
     DATA_DIR,
     DEMO_PROCESSED_ARTICLES_PATH,
     EXPECTED_ARTICLE_COLUMNS,
     FORMULA_COMPONENT_COLUMNS,
+    PIPELINE_REVISION,
     REAL_PROCESSED_ARTICLES_PATH,
     TIME_DECAY_TAU_HOURS,
     WORKING_SET_DAYS,
@@ -66,6 +68,23 @@ def _read_articles(data_path: Path) -> pd.DataFrame:
 
     df["is_duplicate"] = df["is_duplicate"].astype(str).str.lower().isin(["true", "1", "yes"])
     df["rescored"] = df["rescored"].astype(str).str.lower().isin(["true", "1", "yes"])
+    if data_path == REAL_PROCESSED_ARTICLES_PATH:
+        legacy = df["rules_revision"].fillna("").ne(PIPELINE_REVISION)
+        if legacy.any():
+            rows = df[legacy].fillna("").astype(str).to_dict("records")
+            for record in rows:
+                refresh_rules(record)
+            updated = pd.DataFrame(rows, index=df.index[legacy])
+            for field in ("sector", "topic", "mapping_method", "mapping_evidence", "risk_category",
+                          "risk_evidence", "rules_revision", "relevance_weight", "risk_intensity"):
+                values = updated[field]
+                if field in {"relevance_weight", "risk_intensity"}:
+                    values = pd.to_numeric(values, errors="coerce").fillna(0)
+                df.loc[legacy, field] = values
+            df.loc[legacy, "agg_weight"] = df.loc[legacy, [
+                "time_weight", "relevance_weight", "dedup_factor", "source_weight"
+            ]].prod(axis=1)
+    df["sentiment_engine"] = df["sentiment_engine"].fillna("").replace("", "legacy / unknown")
     return df
 
 

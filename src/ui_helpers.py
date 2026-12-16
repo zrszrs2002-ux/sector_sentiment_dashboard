@@ -250,7 +250,7 @@ def _cached_articles(source_mode: str, file_versions: tuple) -> pd.DataFrame:
     return load_articles(source_mode=source_mode, load_all_history=True)
 
 
-def _history(source_mode: str) -> pd.DataFrame:
+def load_dashboard_history(source_mode: str) -> pd.DataFrame:
     paths = ([REAL_PROCESSED_ARTICLES_PATH] if source_mode == REAL_DATA_LABEL
              else [DEMO_PROCESSED_ARTICLES_PATH, DATA_DIR / "demo_articles.csv"])
     versions = []
@@ -266,11 +266,11 @@ def _history(source_mode: str) -> pd.DataFrame:
 def load_selected_articles(load_all_history: bool = False):
     """An archived view is explicit; never move the publication clock to fit old news."""
     source_mode = st.session_state.get("data_source_mode", REAL_DATA_LABEL)
-    history = _history(source_mode)
+    history = load_dashboard_history(source_mode)
     if history.empty and source_mode == REAL_DATA_LABEL:
         st.warning("Real news is missing or unreadable. Showing the offline demo instead.")
         source_mode = DEMO_DATA_LABEL
-        history = _history(source_mode)
+        history = load_dashboard_history(source_mode)
     if load_all_history and not history.empty:
         return history, source_mode
 

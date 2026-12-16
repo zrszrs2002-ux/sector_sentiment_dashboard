@@ -102,7 +102,9 @@ def generate_rule_brief_from_payload(payload: dict[str, Any]) -> str:
     mover_text = _mover_sentence(payload)
     if scores.get("optimism") is None:
         snapshot = "Insufficient sector coverage to report market scores. "
+        highlights = "No sector rankings available. "
     else:
+        highlights = f"{top_optimism} leads on optimism; {top_risk} leads on risk intensity. "
         snapshot = (
             f"Over the past 24 hours, market optimism is {scores['optimism']:.1f}, "
             f"fear is {scores['fear']:.1f}, and risk intensity is {scores['risk_intensity']:.1f}. "
@@ -112,8 +114,7 @@ def generate_rule_brief_from_payload(payload: dict[str, Any]) -> str:
         "### 1) Today's Market Snapshot\n"
         f"{snapshot}{delta_text}{coverage_note}\n\n"
         "### 2) Sector Highlights and Movers\n"
-        f"{top_optimism} leads on optimism; {top_risk} leads on risk intensity. "
-        f"{mover_text}\n\n"
+        f"{highlights}{mover_text}\n\n"
         "### 3) Key Driver Events\n"
         + ("\n".join(driver_lines) if driver_lines else "Not enough news yet to form driver events.")
         + "\n\n### 4) Risk Notes\n"

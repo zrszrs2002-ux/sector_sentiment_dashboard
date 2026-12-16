@@ -112,6 +112,9 @@ detail_columns = [
     "published_at",
     "topic",
     "tickers",
+    "mapping_method",
+    "mapping_evidence",
+    "sentiment_engine",
     "sentiment_score",
     "optimism",
     "fear",
@@ -121,6 +124,7 @@ detail_columns = [
     "content_level",
     "rescored",
     "risk_intensity",
+    "risk_evidence",
     "evidence_sentence",
 ]
 if group_by_event:

@@ -20,7 +20,7 @@ class DashboardTests(unittest.TestCase):
             "sector": "Energy", "topic": "energy", "p_positive": 0.8, "p_negative": 0.1,
             "relevance_weight": 1, "dedup_factor": 1, "source_weight": 1, "agg_weight": 1,
         }])
-        self.enterContext(patch("src.ui_helpers._history", return_value=self.frame))
+        self.enterContext(patch("src.ui_helpers.load_dashboard_history", return_value=self.frame))
         self.enterContext(patch("src.brief_generator.read_latest_brief",
                                 return_value={"content": "", "metadata": {}}))
         self.enterContext(patch("src.brief_builder.load_market_snapshots", return_value=pd.DataFrame()))
@@ -44,7 +44,7 @@ class DashboardTests(unittest.TestCase):
         app = self.page("1_Market_Overview.py", DEMO_DATA_LABEL)
         self.assertEqual(app.metric[0].value, "1")
         self.assertIn("Demo replay", app.info[0].value)
-        with patch("src.ui_helpers._history", return_value=self.frame.head(0)):
+        with patch("src.ui_helpers.load_dashboard_history", return_value=self.frame.head(0)):
             detail = self.page("3_Sector_Detail.py", DEMO_DATA_LABEL)
             self.assertFalse(detail.selectbox)
             self.assertTrue(detail.info)

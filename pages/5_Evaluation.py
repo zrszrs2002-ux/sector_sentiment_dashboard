@@ -5,6 +5,7 @@ import streamlit as st
 
 from src.config import (
     ANNOTATION_BLIND_PATH,
+    ANNOTATION_DIR,
     ANNOTATION_GUIDE_PATH,
     ANNOTATION_KEY_PATH,
     ANNOTATION_META_PATH,
@@ -24,6 +25,7 @@ from src.annotation_sampling import (
 )
 from src.evaluation import (
     SENTIMENT_LABELS,
+    compare_rule_replay,
     coverage_summary_table,
     evaluate_model_annotations,
     formula_article_examples,
@@ -37,7 +39,8 @@ from src.sensitivity_analysis import (
     most_sensitive_components,
     run_sensitivity_analysis,
 )
-from src.ui_helpers import load_selected_articles
+from src.data_loader import REAL_DATA_LABEL
+from src.ui_helpers import load_dashboard_history, load_selected_articles
 
 
 def read_csv_file(source, *, dtype=None) -> pd.DataFrame:
@@ -106,6 +109,10 @@ st.caption(f"Current data source: {source_mode}")
 st.caption("The classification evaluation above always reads the annotation files; the current data source only affects the data diagnostics section at the bottom of the page.")
 
 st.subheader("Human Annotation Evaluation")
+st.caption(
+    "Classification results use the saved prediction key, not a fresh model run. "
+    "Legacy batches predate per-article engine tracking. Known lexicon fallbacks are excluded from new samples."
+)
 st.markdown("### Step 1: Get a Blind Annotation Sample")
 st.caption(
     "Stratified sampling by sector × FinBERT sentiment only runs when you click the button; "
@@ -365,6 +372,24 @@ else:
                 width="stretch",
                 hide_index=True,
             )
+
+        manual_path = ANNOTATION_DIR / "annotation_manual_raw.csv"
+        if (source_mode == REAL_DATA_LABEL and uploaded_file is None and manual_path.exists()
+                and result["sector_mapping"]["sample_count"]):
+            with st.expander("Saved predictions vs. current sector and risk rules"):
+                st.caption(
+                    "Same stratified development sample, matched by article ID. Not a held-out accuracy estimate. "
+                    "Updates to the archive can affect this replay. No FinBERT inference is performed."
+                )
+                try:
+                    comparison = compare_rule_replay(
+                        annotations, annotation_key, read_csv_file(manual_path),
+                        load_dashboard_history(REAL_DATA_LABEL),
+                    )
+                except (OSError, KeyError, ValueError) as exc:
+                    st.info(f"Matched replay unavailable: {exc}")
+                else:
+                    st.dataframe(comparison.round(4), hide_index=True, width="stretch")
 
         errors = result["sentiment_errors"]
         st.markdown("**Sentiment Misclassification Samples**")

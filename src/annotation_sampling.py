@@ -29,6 +29,8 @@ BLIND_FIELDS = [
 ]
 KEY_FIELDS = [
     "article_id",
+    "sentiment_engine",
+    "sentiment_revision",
     "stratum_sector",
     "stratum_sentiment",
     "predicted_sentiment_finbert",
@@ -210,10 +212,19 @@ def generate_annotation_samples(
     processed = read_required_csv(processed_path, prediction_fields).drop_duplicates(
         "article_id", keep="last"
     )
+    # Historical files predate provenance. Do not silently treat a known
+    # lexicon fallback (including a failed FinBERT batch) as a FinBERT result.
+    if "sentiment_engine" in processed:
+        processed = processed[processed["sentiment_engine"].fillna("").isin(["", "finbert"])].copy()
+    if "processing_error" in processed:
+        processed = processed[processed["processing_error"].fillna("").eq("")].copy()
+    if processed.empty:
+        raise ValueError("No eligible model predictions. Lexicon fallbacks are not FinBERT samples.")
 
     raw_columns = ["article_id", "title", "summary", "content", "url", "published_at"]
     prediction_columns = [
         "article_id",
+        *[column for column in ("sentiment_engine", "sentiment_revision") if column in processed],
         "sector",
         "risk_category",
         "evidence_sentence",

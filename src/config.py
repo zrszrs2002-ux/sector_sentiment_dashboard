@@ -191,6 +191,11 @@ EXPECTED_ARTICLE_COLUMNS = [
     "tickers",
     "companies",
     "sector",
+    "mapping_method",
+    "mapping_evidence",
+    "rules_revision",
+    "sentiment_engine",
+    "sentiment_revision",
     "topic",
     "sentiment_score",
     "p_positive",
@@ -207,6 +212,7 @@ EXPECTED_ARTICLE_COLUMNS = [
     "disagreement_input",
     "risk_intensity",
     "risk_category",
+    "risk_evidence",
     "evidence_sentence",
     "model_confidence",
     "relevance_weight",
@@ -296,6 +302,7 @@ BRIEF_WINDOW_HOURS = 24
 RELEVANCE_WEIGHTS = {
     "company_or_ticker": 1.0,
     "topic_only": 0.7,
+    "feed_only": 0.55,
 }
 
 DEFAULT_DEDUP_FACTORS = {

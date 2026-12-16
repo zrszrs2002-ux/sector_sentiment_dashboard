@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from src import article_pipeline, brief_generator as briefs
+from src import article_pipeline, brief_generator as briefs, data_loader
 from src import daily_snapshots as snapshots
 from src import news_collector as rss
 from src.data_loader import DEMO_DATA_LABEL, REAL_DATA_LABEL
@@ -30,6 +30,7 @@ class RefreshSafetyTests(unittest.TestCase):
         self.now = datetime(2026, 12, 16, 18, tzinfo=UTC)
         for module, attrs in [
             (article_pipeline, ["ERROR_RECORDS_PATH", "REAL_PROCESSED_ARTICLES_PATH"]),
+            (data_loader, ["REAL_PROCESSED_ARTICLES_PATH"]),
             (rss, ["RAW_ARTICLES_PATH", "REAL_PROCESSED_ARTICLES_PATH"]),
             (briefs, ["LATEST_BRIEF_PATH", "BRIEF_ARCHIVE_DIR"]),
             (snapshots, ["MARKET_DAILY_SCORES_PATH", "SECTOR_DAILY_SCORES_PATH"]),
@@ -76,6 +77,42 @@ class RefreshSafetyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             snapshots._upsert_rows(path, ["snapshot_date"], [{"snapshot_date": "today"}], ["snapshot_date"])
         self.assertEqual(path.read_bytes(), b"snapshot_date,score\nold,\xff")
+
+    def test_partial_failure_and_same_day_recovery_end_to_end(self):
+        now = datetime.now(UTC).replace(microsecond=0)
+        feed = rss.FeedConfig("wire", "https://example.org/feed", 1.0, 10, False)
+        record = rss.entry_to_record({
+            "title": "Oil prices gain.", "summary": "Refiners face weak demand.",
+            "link": "https://example.org/test",
+        }, feed, now.isoformat())
+        self.fetch.side_effect = lambda config: ([record], None) if config.source == "wire" else ([], "offline")
+        missing = rss.FeedConfig("missing", "https://example.org/offline", 1.0, 10, False)
+        with patch.object(rss, "build_feed_configs", return_value=[missing, feed]), \
+             patch("src.fulltext_fetcher.fetch_and_rescore_fulltext",
+                   side_effect=lambda rows: {"records": rows, "rescored_count": 0}), \
+             patch("src.sentiment_model.score_sentences_finbert", return_value=None), \
+             patch.object(briefs, "_local_now", return_value=now), \
+             patch.object(briefs, "BRIEF_GENERATION_HOUR_LOCAL", 0):
+            first = rss.collect_rss_news()
+            second = rss.collect_rss_news()
+        self.assertEqual(first["new_record_count"], 1)
+        self.assertEqual(first["failed_feed_count"], 1)
+        self.assertEqual(first["brief_result"]["status"], "generated")
+        self.assertEqual(second["brief_result"]["status"], "skipped")
+        self.assertEqual(second["reused_count"], 1)
+        self.assertEqual(len(pd.read_csv(snapshots.MARKET_DAILY_SCORES_PATH)), 2)
+        self.assertEqual(len(pd.read_csv(snapshots.SECTOR_DAILY_SCORES_PATH)), 22)
+        self.assertEqual(read_article_csv(rss.REAL_PROCESSED_ARTICLES_PATH)[0]["sector"], "Energy")
+        self.assertEqual(self.model.call_count, 1)
+
+    def test_stale_snapshots_and_bad_cached_file_do_not_publish(self):
+        rows = [sample(datetime.now(UTC) - timedelta(days=2))]
+        self.assertEqual(snapshots.write_daily_snapshots(rows, REAL_DATA_LABEL)["market_rows"], 0)
+        self.assertFalse(snapshots.MARKET_DAILY_SCORES_PATH.exists())
+        snapshots.MARKET_DAILY_SCORES_PATH.write_bytes(b"snapshot_date,a\nold,\xff")
+        with self.assertRaises(ValueError):
+            snapshots.write_daily_snapshots([sample(datetime.now(UTC))], REAL_DATA_LABEL)
+        self.assertFalse(snapshots.SECTOR_DAILY_SCORES_PATH.exists())
 
     def test_empty_window_never_calls_model_or_consumes_daily_slot(self):
         stale = pd.DataFrame([sample(self.now - timedelta(days=32))])

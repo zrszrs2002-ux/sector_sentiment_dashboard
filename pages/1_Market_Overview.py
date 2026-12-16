@@ -80,6 +80,9 @@ def render_driver_events(drivers: pd.DataFrame) -> None:
             evidence = row.get("evidence_sentence")
             if pd.notna(evidence) and str(evidence).strip():
                 st.caption(f"Evidence · {evidence}")
+            risk = row.get("risk_evidence")
+            if pd.notna(risk) and str(risk).strip() and risk != evidence:
+                st.caption(f"Risk evidence · {risk}")
 
             if article_count > 1:
                 other_media_count = max(0, source_count - 1)
