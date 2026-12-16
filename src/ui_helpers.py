@@ -92,14 +92,14 @@ def apply_radar_theme(
     fig: go.Figure,
     title: str,
     theme_mode: str | None = None,
-    radial_tick_size: int = 15,
-    angular_tick_size: int = 16,
+    radial_tick_size: int = 11,
+    angular_tick_size: int = 12,
     height: int = 430,
 ) -> dict:
     """Apply shared radar colors and typography, returning the style dictionary for point-label colors."""
     style = radar_style(theme_mode)
     fig.update_layout(
-        title=dict(text=title, font=dict(color=style["title"], size=18)),
+        title=dict(text=title, x=0.5, xanchor="center", font=dict(color=style["title"], size=16)),
         paper_bgcolor="rgba(0,0,0,0)",
         font=dict(color=style["angular_tick"]),
         polar=dict(
@@ -107,6 +107,7 @@ def apply_radar_theme(
             radialaxis=dict(
                 visible=True,
                 range=[0, 100],
+                dtick=25,
                 gridcolor=style["grid"],
                 gridwidth=1.5,
                 linecolor=style["line"],
@@ -114,6 +115,8 @@ def apply_radar_theme(
                 tickfont=dict(size=radial_tick_size, color=style["radial_tick"]),
             ),
             angularaxis=dict(
+                rotation=90,
+                direction="clockwise",
                 tickfont=dict(size=angular_tick_size, color=style["angular_tick"]),
                 gridcolor=style["grid"],
                 gridwidth=1.5,
@@ -123,7 +126,7 @@ def apply_radar_theme(
         ),
         legend=dict(font=dict(color=style["legend_text"])),
         height=height,
-        margin=dict(t=60, b=30, l=40, r=40),
+        margin=dict(t=66 if title else 42, b=42, l=90, r=90),
     )
     return style
 

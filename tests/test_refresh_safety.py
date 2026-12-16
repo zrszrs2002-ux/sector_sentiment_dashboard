@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
+from filelock import FileLock
 
 from src import article_pipeline, brief_generator as briefs, data_loader
 from src import daily_snapshots as snapshots
@@ -78,6 +79,15 @@ class RefreshSafetyTests(unittest.TestCase):
             snapshots._upsert_rows(path, ["snapshot_date"], [{"snapshot_date": "today"}], ["snapshot_date"])
         self.assertEqual(path.read_bytes(), b"snapshot_date,score\nold,\xff")
 
+    def test_overlapping_runs_cannot_fetch_or_charge_twice(self):
+        with FileLock(str(rss.RAW_ARTICLES_PATH) + ".lock"):
+            with self.assertRaisesRegex(RuntimeError, "already running"):
+                rss.collect_rss_news()
+            self.fetch.assert_not_called()
+        with FileLock(str(briefs.LATEST_BRIEF_PATH) + ".lock"):
+            self.assertEqual(briefs.generate_daily_brief(force=True)["status"], "skipped")
+            self.model.assert_not_called()
+
     def test_partial_failure_and_same_day_recovery_end_to_end(self):
         now = datetime.now(UTC).replace(microsecond=0)
         feed = rss.FeedConfig("wire", "https://example.org/feed", 1.0, 10, False)
@@ -110,6 +120,10 @@ class RefreshSafetyTests(unittest.TestCase):
         self.assertEqual(snapshots.write_daily_snapshots(rows, REAL_DATA_LABEL)["market_rows"], 0)
         self.assertFalse(snapshots.MARKET_DAILY_SCORES_PATH.exists())
         snapshots.MARKET_DAILY_SCORES_PATH.write_bytes(b"snapshot_date,a\nold,\xff")
+        with self.assertRaises(ValueError):
+            snapshots.write_daily_snapshots([sample(datetime.now(UTC))], REAL_DATA_LABEL)
+        self.assertFalse(snapshots.SECTOR_DAILY_SCORES_PATH.exists())
+        snapshots.MARKET_DAILY_SCORES_PATH.write_text("wrong,columns\n1,2\n", encoding="utf-8")
         with self.assertRaises(ValueError):
             snapshots.write_daily_snapshots([sample(datetime.now(UTC))], REAL_DATA_LABEL)
         self.assertFalse(snapshots.SECTOR_DAILY_SCORES_PATH.exists())

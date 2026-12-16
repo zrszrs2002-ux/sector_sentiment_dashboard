@@ -65,6 +65,18 @@ def _read_csv(path: Path, *, strict: bool = False) -> pd.DataFrame:
         return pd.DataFrame()
 
 
+def _snapshot_history(path: Path, *, sector: bool) -> pd.DataFrame:
+    rows = _read_csv(path, strict=True)
+    required = {"snapshot_date", "data_source"}
+    if sector:
+        required.add("sector")
+    if len(rows.columns) and not required.issubset(rows.columns):
+        raise ValueError(f"Invalid snapshot header in {path.name}; refusing to replace it.")
+    if not rows.empty and rows[list(required)].isna().any().any():
+        raise ValueError(f"Incomplete snapshot keys in {path.name}; refusing to replace it.")
+    return rows
+
+
 def _mark_legacy_baseline(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df
@@ -130,8 +142,11 @@ def articles_to_dataframe(records: list[dict[str, str]]) -> pd.DataFrame:
     return df
 
 
-def _upsert_rows(path: Path, fieldnames: list[str], rows: list[dict[str, object]], key_fields: list[str]) -> None:
-    existing = _mark_legacy_baseline(_read_csv(path, strict=True))
+def _upsert_rows(
+    path: Path, fieldnames: list[str], rows: list[dict[str, object]], key_fields: list[str],
+    *, history: pd.DataFrame | None = None,
+) -> None:
+    existing = _mark_legacy_baseline(_read_csv(path, strict=True) if history is None else history)
     if not existing.empty and not set(key_fields).issubset(existing.columns):
         raise ValueError(f"Invalid snapshot header in {path.name}; refusing to replace it.")
     if existing.empty:
@@ -167,8 +182,8 @@ def write_daily_snapshots(records: list[dict[str, str]], data_source: str) -> di
     window = {"window_start": (end - duration).isoformat(), "window_end": end.isoformat()}
     attention_volume = attention_volume_by_sector(df)
     # Validate both files before replacing either one.
-    attention_history = _read_csv(SECTOR_DAILY_SCORES_PATH, strict=True)
-    market_history = _read_csv(MARKET_DAILY_SCORES_PATH, strict=True)
+    attention_history = _snapshot_history(SECTOR_DAILY_SCORES_PATH, sector=True)
+    market_history = _snapshot_history(MARKET_DAILY_SCORES_PATH, sector=False)
     coverage = market_coverage(df, end, market_history, data_source)
     formula_groups = [
         (FORMULA_VERSION_BASELINE, BASELINE_WEIGHTS),
@@ -224,12 +239,14 @@ def write_daily_snapshots(records: list[dict[str, str]], data_source: str) -> di
         SECTOR_SNAPSHOT_FIELDS,
         sector_rows,
         ["snapshot_date", "data_source", "formula_version", "pipeline_revision", "sector"],
+        history=attention_history,
     )
     _upsert_rows(
         MARKET_DAILY_SCORES_PATH,
         MARKET_SNAPSHOT_FIELDS,
         market_rows,
         ["snapshot_date", "data_source", "formula_version", "pipeline_revision"],
+        history=market_history,
     )
     return {
         "snapshot_date": snapshot_date,

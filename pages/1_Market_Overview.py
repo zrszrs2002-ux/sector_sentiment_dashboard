@@ -7,7 +7,6 @@ from src.brief_builder import day_comparison
 from src.brief_generator import read_latest_brief
 from src.config import (
     ATTENTION_MIN_HISTORY_DAYS,
-    DISCLAIMER,
     PIPELINE_REVISION,
     DRIVER_MIN_EVENTS,
     DRIVER_WINDOW_HOURS,
@@ -26,7 +25,7 @@ from src.ui_helpers import (
 
 
 def render_radar(scores: dict[str, float], title: str) -> None:
-    labels = [METRIC_LABELS[column] for column in scores]
+    labels = [f"{METRIC_LABELS[key]}<br><b>{value:.1f}</b>" for key, value in scores.items()]
     values = [float(scores.get(column, 0)) for column in scores]
     values_closed = values + values[:1]
     labels_closed = labels + labels[:1]
@@ -37,15 +36,15 @@ def render_radar(scores: dict[str, float], title: str) -> None:
                 theta=labels_closed,
                 fill="toself",
                 name="Market-level metrics",
-                mode="lines+markers+text",
-                text=[f"{v:.0f}" for v in values_closed],
-                textposition="top center",
+                mode="lines+markers",
+                hovertemplate="%{theta}<extra></extra>",
+                line=dict(color="#388fba", width=2),
+                fillcolor="rgba(56,143,186,0.22)",
                 marker=dict(size=6),
             )
         ]
     )
-    style = apply_radar_theme(fig, title, height=430)
-    fig.update_traces(textfont=dict(size=11, color=style["point_label"]))
+    apply_radar_theme(fig, title, height=340)
     st.plotly_chart(fig, width="stretch", theme=None)
 
 
@@ -101,6 +100,7 @@ def render_driver_events(drivers: pd.DataFrame) -> None:
         st.write("")
 
 
+st.title("Market Overview")
 df, source_mode = load_selected_articles()
 end = pd.Timestamp(df.attrs["as_of"])
 sector_df = sector_metrics(df, data_source=source_mode)
@@ -110,32 +110,21 @@ coverage = day["coverage"]
 market = market_from_sectors(sector_df, coverage["attention"])
 scores = {key: value for key, value in market.items() if value is not None}
 
-st.title("Market Overview")
-st.caption(
-    f"{source_mode} · {WORKING_SET_DAYS}-day window ending {fmt_time(end)} · "
-    f"Last collection in window: {fmt_time(df['collected_at'].max())}"
-)
-st.caption(DISCLAIMER)
+st.caption(f"{source_mode} · {WORKING_SET_DAYS}-day coverage · Latest collection: {fmt_time(df['collected_at'].max())}")
 articles, events, publishers, sectors = st.columns(4)
-articles.metric("Articles", f"{len(df):,}")
-events.metric("Distinct events", f"{df['event_id'].fillna(df['article_id']).nunique():,}")
-publishers.metric("Publishers", f"{distinct_value_count(df['publisher'], df['source']):,}")
-sectors.metric("Covered sectors", f"{len(sector_df)} / 11")
+articles.metric("Articles", f"{len(df):,}", border=True)
+events.metric("Distinct events", f"{df['event_id'].fillna(df['article_id']).nunique():,}", border=True)
+publishers.metric("Publishers", f"{distinct_value_count(df['publisher'], df['source']):,}", border=True)
+sectors.metric("Covered sectors", f"{len(sector_df)} / 11", border=True)
 
 left, right = st.columns([1, 1.1], gap="large")
 with left:
+    st.subheader(f"Last {WORKING_SET_DAYS} days")
     if not sector_df.empty:
-        render_radar(scores, "Market signals · 30 days")
-        st.caption("Equal weight per covered sector. Missing coverage is not a zero score.")
+        st.caption("Equal weight per covered sector · 0–100 scale")
+        render_radar(scores, "")
     else:
         st.info("Only unmapped news is available. See market drivers below.")
-    if coverage["attention"] is None:
-        st.caption(
-            f"Market attention: insufficient history or no recent events "
-            f"({coverage['history_days']}/{ATTENTION_MIN_HISTORY_DAYS} comparable days required)."
-        )
-    else:
-        st.caption("Market attention ranks the latest 24-hour event count against earlier daily snapshots.")
 
 with right:
     st.subheader("Last 24 hours")
@@ -143,8 +132,10 @@ with right:
         f"{len(day['articles']):,} articles · {coverage['event_count_24h']:,} events · "
         f"{coverage['publisher_count_24h']:,} publishers"
     )
-    if not day["previous_count"]:
-        st.info("No comparable previous 24-hour window. Changes are unavailable, not zero.")
+    if day["articles"].empty:
+        st.info("No coverage in this window. Missing scores are not zeros.")
+    elif not day["previous_count"]:
+        st.info("Previous 24 hours: insufficient coverage to calculate changes.")
     else:
         st.caption(f"Change in points vs. previous 24 hours ({day['previous_count']:,} articles).")
     for group in (METRIC_COLUMNS[:3], METRIC_COLUMNS[3:]):
@@ -154,6 +145,13 @@ with right:
                 METRIC_LABELS[key], "—" if value is None else f"{value:.1f}",
                 delta=None if delta is None else f"{delta:+.1f} pts", delta_color="off",
             )
+    if coverage["attention"] is None:
+        st.caption(
+            f"Attention needs recent events and {ATTENTION_MIN_HISTORY_DAYS} comparable days "
+            f"({coverage['history_days']} available)."
+        )
+    else:
+        st.caption("Attention ranks the latest 24-hour event count against earlier daily snapshots.")
     if day["movers"]:
         st.markdown("**Largest sector changes**")
         changes = [{"Sector": row["sector"], **{

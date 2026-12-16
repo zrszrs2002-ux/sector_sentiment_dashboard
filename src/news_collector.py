@@ -486,6 +486,11 @@ def main() -> None:
         print(f"Error: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
 
+    if result["all_failed"]:
+        print(result["message"], file=sys.stderr)
+        for failure in result["failures"][:10]:
+            print(f"- {failure['source']}: {failure['error']}", file=sys.stderr)
+        raise SystemExit(1)
     print(
         "RSS fetch complete: "
         f"{result['feed_count']} feeds total, "
@@ -497,9 +502,6 @@ def main() -> None:
         f"{result['raw_total_count']} raw total, "
         f"{result['processed_count']} processed."
     )
-    if result["all_failed"]:
-        print(result["message"], file=sys.stderr)
-        raise SystemExit(1)
     print(f"Incremental processing: {result['incremental_new_count']} new this run, {result['reused_count']} reused.")
     if result.get("fulltext_result"):
         fulltext = result["fulltext_result"]

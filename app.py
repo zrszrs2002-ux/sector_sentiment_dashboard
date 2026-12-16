@@ -33,10 +33,7 @@ from src.sentiment_model import sentiment_backend_status
 
 BASE_DIR = Path(__file__).resolve().parent
 
-st.sidebar.title("Sector Financial Sentiment Radar")
-st.sidebar.caption("Public financial news sentiment monitoring tool")
-st.sidebar.info(DISCLAIMER)
-st.sidebar.caption(sentiment_backend_status())
+st.sidebar.subheader("Sector sentiment")
 
 real_available = has_real_articles()
 source_options = [REAL_DATA_LABEL, DEMO_DATA_LABEL]
@@ -115,6 +112,10 @@ if st.session_state.get("confirm_force_brief"):
                 st.sidebar.warning(result.get("message", "Brief was not generated."))
     if st.sidebar.button("Cancel regeneration"):
         st.session_state["confirm_force_brief"] = False
+
+st.sidebar.caption(sentiment_backend_status())
+st.sidebar.divider()
+st.sidebar.caption(DISCLAIMER)
 
 pages = {
     "Core Dashboard": [
