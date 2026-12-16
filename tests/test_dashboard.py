@@ -40,6 +40,28 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(any("Archive item" in row.value for row in app.markdown))
         self.assertFalse(any(metric.delta for metric in app.metric))
 
+    def test_balance_includes_support_and_omits_uncovered_sectors(self):
+        from src.ui_helpers import sector_balance_chart
+
+        rows = pd.DataFrame([
+            dict(sector="Energy", optimism=10, fear=35, article_count=5, event_count=4),
+            dict(sector="Technology", optimism=60, fear=12, article_count=7, event_count=6),
+            dict(sector="Materials", optimism=0, fear=0, article_count=0, event_count=0),
+        ])
+        fig = sector_balance_chart(rows)
+        self.assertEqual(list(fig.data[0].x), [48, -25])
+        self.assertEqual(list(fig.data[0].y), ["Technology", "Energy"])
+        self.assertEqual(list(fig.data[0].customdata[0])[-2:], [7, 6])
+        left, right = fig.layout.xaxis.range
+        self.assertEqual(left, -right)
+        self.assertGreater(right, 48)
+
+    def test_macro_only_overview_does_not_draw_empty_sector_charts(self):
+        with patch("src.ui_helpers.load_dashboard_history", return_value=self.frame.assign(sector="Unmapped")):
+            app = self.page("1_Market_Overview.py", REAL_DATA_LABEL)
+            self.assertFalse(app.get("plotly_chart"))
+            self.assertTrue(any("unmapped" in x.value.lower() for x in app.info))
+
     def test_demo_replays_without_live_dates_and_stops_before_empty_detail(self):
         app = self.page("1_Market_Overview.py", DEMO_DATA_LABEL)
         self.assertEqual(app.metric[0].value, "1")

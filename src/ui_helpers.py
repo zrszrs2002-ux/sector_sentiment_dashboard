@@ -210,6 +210,32 @@ def metric_bar_chart(
     return fig
 
 
+def sector_balance_chart(sectors: pd.DataFrame) -> go.Figure:
+    """Show an explicitly signed spread and its support, with a shared zero axis."""
+    covered = sectors[sectors["article_count"].gt(0)].copy()
+    covered["spread"] = covered["optimism"] - covered["fear"]
+    covered = covered.sort_values("spread", ascending=False, kind="stable")
+    spread = covered["spread"]
+    span = max(10, spread.abs().max() * 1.32)
+    fig = go.Figure(go.Bar(
+        x=spread, y=covered["sector"], orientation="h",
+        marker_color=["#239F91" if x >= 0 else "#E57455" for x in spread],
+        text=[f"{x:+.1f}" for x in spread], textposition="outside", cliponaxis=False,
+        customdata=covered[["optimism", "fear", "article_count", "event_count"]].to_numpy(),
+        hovertemplate=(
+            "<b>%{y}</b><br>Optimism %{customdata[0]:.1f} − Fear %{customdata[1]:.1f}"
+            "<br>Balance %{x:+.1f} pts<br>%{customdata[2]:,.0f} articles · "
+            "%{customdata[3]:,.0f} events<extra></extra>"
+        ),
+    ))
+    apply_chart_theme(fig)
+    fig.update_xaxes(range=[-span, span], showticklabels=False, showgrid=False, zeroline=True,
+                     zerolinecolor="rgba(128,145,160,0.65)")
+    fig.update_yaxes(autorange="reversed", automargin=True, showgrid=False, tickfont_size=11)
+    fig.update_layout(height=330, margin=dict(t=12, b=12, l=4, r=12), bargap=0.4)
+    return fig
+
+
 def count_bar_chart(counts: pd.Series, color: str, height: int = 300, top_n: int = 8) -> go.Figure:
     """Plot the top ``top_n`` value counts horizontally, largest first, without truncating axis text."""
     top_counts = counts.head(top_n).iloc[::-1]
@@ -313,8 +339,7 @@ def load_selected_articles(load_all_history: bool = False):
         if times:
             df = analysis_window(history, times[0], pd.Timedelta(days=WORKING_SET_DAYS))
             st.warning(
-                f"Historical replay · as of {times[0]:%Y-%m-%d %H:%M UTC}. "
-                "No recent news in the live window. Use Fetch latest news to refresh."
+                f"Historical replay · {times[0]:%Y-%m-%d %H:%M UTC} · No live coverage. Fetch news to refresh."
             )
     elif demo and not df.empty:
         st.info(f"Demo replay · simulated articles as of {replay_time(df):%Y-%m-%d %H:%M UTC}.")
