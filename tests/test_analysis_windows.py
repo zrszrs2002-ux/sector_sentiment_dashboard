@@ -42,6 +42,16 @@ class AnalysisWindowTests(unittest.TestCase):
         drivers = top_driver_articles(data, window_hours=24, min_events=1, reference_time=self.now)
         self.assertEqual(drivers.event_article_count.tolist(), [1])
 
+    def test_cutoffs_ignore_failures_future_records_and_preserve_mixed_precision(self):
+        from src.daily_snapshots import articles_to_dataframe
+        from src.data_loader import collection_cutoffs
+
+        times = ["2026-07-21T09:00:00Z", "2026-07-21T09:08:00.900+00:00",
+                 "2026-07-23T14:00:00Z", "2026-07-22T01:00:00Z"]
+        data = articles_to_dataframe([dict(self.article(0), collected_at=t, published_at=t) for t in times])
+        data.loc[3, "processing_error"] = "bad row"
+        self.assertEqual(collection_cutoffs(data, self.now), [pd.Timestamp(times[1])])
+
     def test_no_false_delta_from_missing_days_or_retroactive_backfill(self):
         data = pd.DataFrame([self.article(1), self.article(95, name="old"),
                              self.article(30, collected=self.now, name="backfilled")])
@@ -58,6 +68,36 @@ class AnalysisWindowTests(unittest.TestCase):
         self.assertAlmostEqual(result["deltas"]["optimism"], 28)
         self.assertEqual([m["sector"] for m in result["movers"]], ["Energy"])
         self.assertIsNone(result["scores"]["attention"])
+
+    def test_observed_baseline_preserves_gap_and_respects_its_own_cutoff(self):
+        from src.brief_builder import prior_observation
+
+        data = pd.DataFrame([
+            self.article(1), self.article(6, name="overlap"),
+            self.article(96, name="older", value=0.4),
+            self.article(100, name="late", collected=self.now),
+        ])
+        end = prior_observation(data, self.now)
+        self.assertEqual(end, self.now - pd.Timedelta(hours=96))
+        daily = day_comparison(data, REAL_DATA_LABEL, self.now)
+        comparison = day_comparison(data, REAL_DATA_LABEL, self.now, baseline_end=end)
+        self.assertEqual(daily["previous_count"], 0)
+        self.assertEqual(comparison["previous_count"], 1)
+        self.assertEqual(comparison["deltas"]["optimism"], 28)
+        self.assertEqual(comparison["shared_sectors"], ["Energy"])
+        self.assertEqual(comparison["baseline_end"], end)
+        self.assertFalse(comparison["positions"])
+        with self.assertRaises(ValueError):
+            day_comparison(data, REAL_DATA_LABEL, self.now, baseline_end=self.now)
+        with self.assertRaises(ValueError):
+            day_comparison(data, REAL_DATA_LABEL, self.now, baseline_end=end, history_days=7)
+
+    def test_no_sector_change_if_market_coverage_has_no_overlap(self):
+        data = pd.DataFrame([self.article(1), dict(self.article(25), sector="Technology")])
+        day = day_comparison(data, REAL_DATA_LABEL, self.now)
+        self.assertFalse(day["shared_sectors"])
+        self.assertIsNone(day["deltas"]["optimism"])
+        self.assertFalse(day["movers"])
 
     def test_market_attention_needs_30_distinct_compatible_prior_days(self):
         news = pd.DataFrame([self.article(1), self.article(2), self.article(26, name="old")])
@@ -109,3 +149,24 @@ class AnalysisWindowTests(unittest.TestCase):
         self.assertEqual(result.driver_score.tolist(), [75, 4])
         self.assertEqual(result.representative_driver_score.tolist(), [20, 4])
         self.assertEqual([r["article_id"] for r in result.iloc[0].event_articles], ["a", "z"])
+
+    def test_blank_ids_and_missing_outlets_count_the_same_in_every_view(self):
+        from src.aggregation import sector_metrics
+        from src.evaluation import coverage_summary
+
+        data = pd.DataFrame([self.article(i, name=str(i)) for i in range(5)])
+        data["article_id"] = [None, "", "a", "b", "c"]
+        data["event_id"] = [" ", None, "shared", " shared ", ""]
+        data["publisher"] = [None, float("nan"), " A | B ", pd.NA, "  "]
+        data["source"] = ["A", "A", "C", "A", "B"]
+        summary = market_coverage(data, self.now, pd.DataFrame(), REAL_DATA_LABEL)
+        self.assertEqual(summary["event_count_24h"], 4)
+        self.assertEqual(summary["publisher_count_24h"], 2)
+        self.assertEqual(coverage_summary(data)["source_count"], 2)
+        grouped = collapse_articles_by_event(data)
+        self.assertEqual(len(grouped), 4)
+        self.assertEqual(grouped.source_count.tolist(), [1, 1, 2, 1])
+        energy = sector_metrics(data).set_index("sector").loc["Energy"]
+        self.assertEqual((energy.event_count, energy.publisher_count), (4, 2))
+        data["sector"] = ["Unmapped", None, "", "Technology", "Energy"]
+        self.assertEqual(coverage_summary(data)["sector_coverage_count"], 2)

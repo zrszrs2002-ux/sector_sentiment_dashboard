@@ -11,6 +11,7 @@ from src.annotation_sampling import annotation_metadata_matches_blind, read_anno
 from src.evaluation import (
     SENTIMENT_LABELS,
     evaluate_annotation_files,
+    evaluate_model_annotations,
     normalize_binary_label,
 )
 
@@ -74,6 +75,54 @@ def fake_annotation_frames() -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 class ModelEvaluationTests(unittest.TestCase):
+    def test_paired_deltas_match_reports_and_ignore_file_order(self):
+        annotations, key = fake_annotation_frames()
+        result = evaluate_model_annotations(annotations, key, error_output_path=None)
+        paired = result["paired_comparison"]
+        self.assertEqual(len(paired), 4)
+        for row in paired.to_dict("records"):
+            saved = result["sentiment_reports"]["FinBERT"][row["metric"]]
+            baseline = result["sentiment_reports"][row["baseline"]][row["metric"]]
+            self.assertAlmostEqual(row["difference"], saved - baseline)
+            self.assertLessEqual(row["p02_5"], row["p97_5"])
+        repeated = evaluate_model_annotations(
+            annotations.sample(frac=1, random_state=8), key.sample(frac=1, random_state=3),
+            error_output_path=None,
+        )
+        pd.testing.assert_frame_equal(paired, repeated["paired_comparison"])
+
+    def test_identical_predictions_have_no_resampled_variation(self):
+        annotations, key = fake_annotation_frames()
+        key["predicted_sentiment_finbert"] = "neutral"
+        result = evaluate_model_annotations(annotations, key, error_output_path=None)
+        pairs = result["paired_comparison"]
+        neutral = pairs[pairs.baseline.eq("All-neutral baseline")]
+        self.assertTrue(neutral[["difference", "p02_5", "p97_5"]].eq(0).all().all())
+
+    def test_invalid_probabilities_never_become_perfect_calibration(self):
+        annotations, key = fake_annotation_frames()
+        cols = ["p_positive", "p_neutral", "p_negative"]
+        key.loc[:, cols] = 0.0
+        key.loc[0, cols] = [None, 0.5, 0.5]
+        key.loc[1, cols] = [-0.1, 0.4, 0.7]
+        key.loc[2, cols] = [0.3, 0.3, 0.3]
+        result = evaluate_model_annotations(annotations, key, error_output_path=None)
+        self.assertEqual(result["sentiment_labelled_count"], 30)
+        calibration = result["calibration"]
+        self.assertEqual(calibration["sample_count"], 0)
+        self.assertIsNone(calibration["brier_score"])
+        self.assertIsNone(calibration["ece"])
+        key.loc[3, cols] = [0.111, 0.111, 0.777]
+        result = evaluate_model_annotations(annotations, key, error_output_path=None)
+        calibration = result["calibration"]
+        self.assertEqual(calibration["sample_count"], 1)
+        self.assertAlmostEqual(calibration["ece"], 1 - 0.777 / 0.999)
+
+    def test_single_observation_does_not_produce_uncertainty_bounds(self):
+        annotations, key = fake_annotation_frames()
+        result = evaluate_model_annotations(annotations.head(1), key, error_output_path=None)
+        self.assertTrue(result["paired_comparison"].empty)
+
     def test_binary_labels_with_empty_cells_survive_csv_round_trip(self) -> None:
         annotations, key = fake_annotation_frames()
         annotations = annotations.head(3).copy()

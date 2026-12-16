@@ -1,0 +1,87 @@
+/* Size grids to the actual reading area, including when the sidebar is expanded. */
+[data-testid="stMainBlockContainer"] {
+    max-width: 96rem;
+    padding: 4rem clamp(1rem, 3vw, 3.5rem) 4rem;
+}
+[data-testid="stMain"] h1 {
+    letter-spacing: -0.035em;
+    padding-bottom: 0.25rem;
+}
+[data-testid="stSidebar"] button[kind="primary"] {
+    background-color: #08776F;
+    color: #fff;
+}
+[data-testid="stSidebar"] button[kind="primary"]:hover {
+    background-color: #066860;
+}
+[data-testid="stMetricValue"] {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    font-size: 1.65rem;
+}
+.st-key-coverage, .st-key-readings, .st-key-charts {
+    container-type: inline-size;
+}
+:is(.st-key-coverage, .st-key-readings) [data-testid="stHorizontalBlock"] {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.7rem;
+}
+.st-key-readings [data-testid="stHorizontalBlock"] {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+:is(.st-key-coverage, .st-key-readings) [data-testid="stColumn"] {
+    width: 100%;
+    min-width: 0;
+}
+.st-key-readings [data-testid="stMetric"] {
+    border-left: 3px solid var(--primary-color, #299D90);
+    padding-left: 0.75rem;
+}
+@container (max-width: 55rem) {
+    .st-key-readings [data-testid="stHorizontalBlock"] {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .st-key-charts [data-testid="stColumn"] {
+        flex: 1 1 100%;
+        width: 100%;
+        min-width: 100%;
+    }
+}
+@container (max-width: 38rem) {
+    .st-key-coverage [data-testid="stHorizontalBlock"] {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+@container (max-width: 27rem) {
+    .st-key-readings [data-testid="stHorizontalBlock"] {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+.sector-matrix {
+    overflow-x: auto;
+}
+.sector-matrix table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 3px;
+    font-size: 0.83rem;
+    font-variant-numeric: tabular-nums;
+}
+.sector-matrix :is(td,th) {
+    padding: 0.5rem 0.6rem;
+    text-align: center;
+    border: none;
+    border-radius: 0.3rem;
+}
+.sector-matrix th:first-child {
+    position: sticky;
+    left: 0;
+    background: var(--st-secondary-background-color, #233A4D);
+    color: var(--st-text-color, white);
+    text-align: left;
+    min-width: 7rem;
+}
+.sector-matrix thead th:not(:first-child) {
+    white-space: nowrap;
+}

@@ -6,8 +6,8 @@ from typing import Any
 import pandas as pd
 
 from src.aggregation import market_coverage, market_from_sectors, sector_metrics
-from src.config import BRIEF_WINDOW_HOURS, METRIC_COLUMNS, PIPELINE_REVISION, SECTORS
-from src.daily_snapshots import load_market_snapshots, load_sector_snapshots
+from src.config import BRIEF_WINDOW_HOURS, METRIC_COLUMNS, SECTORS, WORKING_SET_DAYS
+from src.daily_snapshots import load_market_snapshots, load_sector_snapshots, select_snapshot_rows
 from src.data_loader import analysis_window
 from src.driver_analysis import macro_articles, top_driver_articles
 from src.rss_sources import distinct_value_count
@@ -45,39 +45,6 @@ def _window_articles(df: pd.DataFrame, generated_at: datetime) -> tuple[pd.DataF
     return window, start_ts, end_ts
 
 
-def _select_snapshot_rows(rows: pd.DataFrame, key_columns: list[str]) -> pd.DataFrame:
-    """Select one row per key, preferring the active pipeline then the latest timestamp."""
-    if rows.empty:
-        return rows.copy()
-    selected = rows.copy()
-    pipeline_values = (
-        selected["pipeline_revision"]
-        if "pipeline_revision" in selected
-        else pd.Series("", index=selected.index, dtype="object")
-    )
-    timestamp_values = (
-        selected["snapshot_timestamp"]
-        if "snapshot_timestamp" in selected
-        else pd.Series("", index=selected.index, dtype="object")
-    )
-    selected["_preferred_pipeline"] = (
-        pipeline_values.fillna("").astype(str).eq(PIPELINE_REVISION).astype(int)
-    )
-    selected["_snapshot_order"] = pd.to_datetime(
-        timestamp_values, utc=True, errors="coerce"
-    )
-    selected = selected.sort_values(
-        ["_preferred_pipeline", "_snapshot_order"],
-        kind="stable",
-        na_position="first",
-    )
-    if key_columns:
-        selected = selected.drop_duplicates(key_columns, keep="last")
-    else:
-        selected = selected.tail(1)
-    return selected.drop(columns=["_preferred_pipeline", "_snapshot_order"])
-
-
 def _previous_market_snapshot(data_source: str, snapshot_date) -> dict[str, Any] | None:
     snapshots = load_market_snapshots(data_source)
     if snapshots.empty:
@@ -86,7 +53,7 @@ def _previous_market_snapshot(data_source: str, snapshot_date) -> dict[str, Any]
     if previous.empty:
         return None
     latest_date = previous["snapshot_date"].max()
-    selected = _select_snapshot_rows(previous[previous["snapshot_date"].eq(latest_date)], [])
+    selected = select_snapshot_rows(previous[previous["snapshot_date"].eq(latest_date)], [])
     return selected.iloc[-1].to_dict()
 
 
@@ -98,7 +65,7 @@ def _previous_sector_snapshots(data_source: str, snapshot_date) -> pd.DataFrame:
     if not previous_dates:
         return snapshots.head(0)
     previous = snapshots[snapshots["snapshot_date"].eq(previous_dates[-1])].copy()
-    return _select_snapshot_rows(previous, ["sector"])
+    return select_snapshot_rows(previous, ["sector"])
 
 
 def _metric_deltas(current: dict[str, float | None], previous: dict[str, Any] | None) -> dict[str, float | None]:
@@ -159,7 +126,7 @@ def _sector_rankings(sector_df: pd.DataFrame) -> dict[str, list[dict[str, Any]]]
 def _sector_movers(sector_df: pd.DataFrame, previous: pd.DataFrame) -> list[dict[str, Any]]:
     if sector_df.empty or previous.empty:
         return []
-    previous_by_sector = _select_snapshot_rows(previous, ["sector"]).set_index("sector")
+    previous_by_sector = select_snapshot_rows(previous, ["sector"]).set_index("sector")
     movers: list[dict[str, Any]] = []
     for row in sector_df.to_dict("records"):
         sector = str(row.get("sector", ""))
@@ -188,7 +155,8 @@ def _drivers(df: pd.DataFrame) -> list[dict[str, Any]]:
     drivers = top_driver_articles(df, limit=5)
     rows: list[dict[str, Any]] = []
     for row in drivers.to_dict("records"):
-        evidence_sentence = str(row.get("evidence_sentence", ""))
+        evidence = row
+        impact = row.get("impact_article", row)
         event_id = str(row.get("event_id", ""))
         if event_id and "content_level" in df and "event_id" in df:
             fulltext_members = df[
@@ -199,17 +167,21 @@ def _drivers(df: pd.DataFrame) -> list[dict[str, Any]]:
                 fulltext_members["_weight"] = pd.to_numeric(
                     fulltext_members.get("agg_weight", 0), errors="coerce"
                 ).fillna(0)
-                evidence_sentence = str(
-                    fulltext_members.sort_values("_weight", ascending=False).iloc[0].get(
-                        "evidence_sentence", evidence_sentence
-                    )
-                )
+                candidate = fulltext_members.sort_values("_weight", ascending=False).iloc[0]
+                sentence = candidate.get("evidence_sentence")
+                if pd.notna(sentence) and str(sentence).strip():
+                    evidence = candidate
         rows.append(
             {
                 "title": str(row.get("title", "")),
                 "sector": str(row.get("sector", "")),
                 "driver_reason": str(row.get("driver_reason", "")),
-                "evidence_sentence": evidence_sentence,
+                "impact_title": str(impact.get("title", "")),
+                "impact_url": str(impact.get("url", "")),
+                "evidence_article_id": str(evidence.get("article_id", "")),
+                "evidence_title": str(evidence.get("title", "")),
+                "evidence_url": str(evidence.get("url", "")),
+                "evidence_sentence": str(evidence.get("evidence_sentence", "")),
                 "url": str(row.get("url", "")),
                 "source_count": int(row.get("source_count", 0) or 0),
                 "related_article_count": int(row.get("event_article_count", 1) or 1),
@@ -285,19 +257,37 @@ def _sentiment_extremes(df: pd.DataFrame) -> dict[str, list[dict[str, str]]]:
     }
 
 
+def prior_observation(df: pd.DataFrame, end: pd.Timestamp) -> pd.Timestamp | None:
+    """Find a non-overlapping earlier cutoff with actual news, inside the working set."""
+    duration = pd.Timedelta(hours=BRIEF_WINDOW_HOURS)
+    collected = df["collected_at"]
+    published = df["published_at"]
+    # The entire earlier window must fit; otherwise its first hours would be truncated.
+    earliest = end - pd.Timedelta(days=WORKING_SET_DAYS) + duration
+    valid = collected.between(earliest, end - duration) & published.le(collected)
+    valid &= published.gt(collected - duration)
+    if "processing_error" in df:
+        valid &= df["processing_error"].fillna("").eq("")
+    cutoff = collected[valid].max()
+    return None if pd.isna(cutoff) else cutoff
+
+
 def day_comparison(
-    df: pd.DataFrame, data_source: str, end: pd.Timestamp, *, history_days: int = 1
+    df: pd.DataFrame, data_source: str, end: pd.Timestamp, *, history_days: int = 1,
+    baseline_end: pd.Timestamp | None = None,
 ) -> dict[str, Any]:
-    """Recompute adjacent, non-overlapping windows; never substitute a cumulative snapshot.
+    """Use adjacent windows unless the viewer explicitly selects a previous collection.
 
     Each window only includes articles already collected at that cutoff. Daily
     sector attention is ranked within the day, not against 7-day rolling volumes.
     """
     history = load_market_snapshots(data_source)
     duration = pd.Timedelta(hours=BRIEF_WINDOW_HOURS)
+    if baseline_end is not None and (history_days != 1 or baseline_end > end - duration):
+        raise ValueError("A custom comparison requires two non-overlapping windows.")
     days = []
     for offset in range(history_days + 1):
-        current_end = end - offset * duration
+        current_end = baseline_end if offset and baseline_end is not None else end - offset * duration
         articles, _, _ = _window_articles(df, current_end)
         if offset and articles.empty:
             break
@@ -310,13 +300,26 @@ def day_comparison(
 
     articles, sectors, scores, coverage = days[0]
     previous = days[1] if len(days) > 1 else None
+    previous_sectors = previous[1] if previous else sectors.head(0)
+    current_names = set(sectors.loc[sectors["article_count"].gt(0), "sector"])
+    previous_names = set(previous_sectors.loc[previous_sectors["article_count"].gt(0), "sector"])
+    shared = current_names & previous_names
+    deltas = _metric_deltas(scores, previous[2] if previous else None)
+    if not shared:
+        # Attention measures market-wide event volume, not a sector average.
+        deltas = {key: value if key == "attention" else None for key, value in deltas.items()}
     return {
         "articles": articles,
         "sectors": sectors,
         "scores": scores,
         "coverage": coverage,
         "previous_count": len(previous[0]) if previous else 0,
-        "deltas": _metric_deltas(scores, previous[2] if previous else None),
+        "baseline_end": baseline_end if baseline_end is not None else end - duration,
+        "previous_sectors": previous_sectors,
+        "shared_sectors": sorted(shared),
+        "gained_sectors": sorted(current_names - previous_names),
+        "lost_sectors": sorted(previous_names - current_names),
+        "deltas": deltas,
         "movers": _sector_movers(sectors, previous[1]) if previous else [],
         "positions": _seven_day_positions([row[2] for row in days[1:]], scores),
     }

@@ -2,14 +2,16 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.aggregation import market_from_sectors, sector_metrics
-from src.brief_builder import day_comparison
-from src.brief_generator import read_latest_brief
+from src.aggregation import event_keys, market_from_sectors, sector_metrics
+from src.brief_builder import day_comparison, prior_observation
+from src.brief_generator import read_brief_as_of, read_latest_brief
 from src.config import (
     ATTENTION_MIN_HISTORY_DAYS,
     PIPELINE_REVISION,
+    SECTORS,
     DRIVER_MIN_EVENTS,
     DRIVER_WINDOW_HOURS,
+    EVENT_COVERAGE_BOOST,
     METRIC_COLUMNS,
     METRIC_LABELS,
     WORKING_SET_DAYS,
@@ -21,6 +23,7 @@ from src.ui_helpers import (
     load_selected_articles,
     markdown_article_link,
     render_sector_heatmap,
+    sector_balance_chart,
 )
 
 
@@ -66,106 +69,139 @@ def render_driver_events(drivers: pd.DataFrame) -> None:
             )
             source_count = int(float(row.get("source_count", 0) or 0))
             article_count = int(float(row.get("event_article_count", 1) or 1))
-            boost_label = " \u00b7 coverage boost applied" if bool(row.get("coverage_boost_applied")) else ""
-            macro_label = " \u00b7 macro guaranteed" if bool(row.get("macro_guaranteed")) else ""
-            st.caption(
-                f"{row.get('sector', 'Unmapped')} \u00b7 {row.get('topic', '')} \u00b7 "
-                f"Event impact {float(row.get('driver_score', 0) or 0):.1f} · "
-                f"Representative sentiment {float(row.get('sentiment_score', 0) or 0):+.2f} \u00b7 {source_count} outlets"
-                f"{boost_label}{macro_label}"
-            )
-            st.write(str(row.get("driver_reason", "")))
+            impact = row["impact_article"]
+            boosted = row["coverage_boost_applied"]
+            labels = [str(row["sector"]), fmt_time(row["published_at"]),
+                      f"Impact {row['driver_score']:.1f}", f"Sentiment {row['sentiment_score']:+.2f}",
+                      f"{source_count} publisher{'s' if source_count != 1 else ''}"]
+            if row["macro_guaranteed"]:
+                labels.append("Macro slot")
+            st.caption(" · ".join(labels))
+            if impact["article_id"] != row["article_id"]:
+                st.markdown(f"**Highest impact:** {markdown_article_link(impact['title'], impact['url'])}")
+            st.write(row["driver_reason"])
+            for name, field in (("Evidence", "evidence_sentence"), ("Risk evidence", "risk_evidence")):
+                value = impact.get(field)
+                if pd.notna(value) and str(value).strip():
+                    if field == "risk_evidence" and str(value) == str(impact.get("evidence_sentence")):
+                        continue
+                    st.caption(f"{name} · {value}")
 
-            evidence = row.get("evidence_sentence")
-            if pd.notna(evidence) and str(evidence).strip():
-                st.caption(f"Evidence · {evidence}")
-            risk = row.get("risk_evidence")
-            if pd.notna(risk) and str(risk).strip() and risk != evidence:
-                st.caption(f"Risk evidence · {risk}")
-
-            if article_count > 1:
-                other_media_count = max(0, source_count - 1)
-                media_label = (
-                    f"{other_media_count} other outlets covered this"
-                    if other_media_count
-                    else f"{article_count - 1} other reprint(s) of this story"
-                )
-                with st.expander(f"{media_label} \u00b7 view all {article_count} articles in this cluster"):
-                    for article in row.get("event_articles", []):
-                        st.markdown(
-                            f"- {markdown_article_link(article.get('title'), article.get('url'))}  "
-                            f"  {article.get('publisher', '') or article.get('source', '')} \u00b7 "
-                            f"{fmt_time(article.get('published_at'))}"
-                        )
-        st.write("")
-
+            with st.expander(f"Score breakdown · {article_count} report{'s' if article_count != 1 else ''}"):
+                st.caption("Headline and sentiment use the highest-weight report. Impact uses the "
+                           "highest-scoring report in this window, not the sum of reprints.")
+                parts = impact["driver_points"]
+                st.write(" + ".join(f"{label} {points:.2f}" for label, points in parts.items()))
+                boost = EVENT_COVERAGE_BOOST if boosted else 1.0
+                st.markdown(f"**{impact['driver_score']:.2f} × {boost:.2f} = {row['driver_score']:.2f}**")
+                st.caption("40% risk · 25% absolute sentiment · 20% uncertainty · 15% relative weight. "
+                           f"At least three publishers: ×{EVENT_COVERAGE_BOOST:.2f}.")
+                for article in row["event_articles"]:
+                    outlet = article.get("publisher")
+                    if pd.isna(outlet) or not outlet:
+                        outlet = article.get("source")
+                    st.markdown(
+                        f"- {markdown_article_link(article['title'], article['url'])} · "
+                        f"{outlet} · {fmt_time(article['published_at'])} · {article['driver_score']:.1f} pts"
+                    )
 
 st.title("Market Overview")
 df, source_mode = load_selected_articles()
 end = pd.Timestamp(df.attrs["as_of"])
 sector_df = sector_metrics(df, data_source=source_mode)
 sector_df = sector_df[sector_df["article_count"].gt(0)]
-day = day_comparison(df, source_mode, end)
-coverage = day["coverage"]
-market = market_from_sectors(sector_df, coverage["attention"])
-scores = {key: value for key, value in market.items() if value is not None}
+st.caption(f"{source_mode}  /  {WORKING_SET_DAYS}-day coverage  /  Latest collection: {fmt_time(df['collected_at'].max())}")
+with st.container(key="coverage"):
+    articles, events, publishers, sectors = st.columns(4)
+    articles.metric("Articles", f"{len(df):,}", border=True)
+    events.metric("Distinct events", f"{event_keys(df).nunique():,}", border=True)
+    publishers.metric("Publishers", f"{distinct_value_count(df['publisher'], df['source']):,}", border=True)
+    sectors.metric("Covered sectors", f"{len(sector_df)} / {len(SECTORS)}", border=True)
 
-st.caption(f"{source_mode} · {WORKING_SET_DAYS}-day coverage · Latest collection: {fmt_time(df['collected_at'].max())}")
-articles, events, publishers, sectors = st.columns(4)
-articles.metric("Articles", f"{len(df):,}", border=True)
-events.metric("Distinct events", f"{df['event_id'].fillna(df['article_id']).nunique():,}", border=True)
-publishers.metric("Publishers", f"{distinct_value_count(df['publisher'], df['source']):,}", border=True)
-sectors.metric("Covered sectors", f"{len(sector_df)} / 11", border=True)
-
-left, right = st.columns([1, 1.1], gap="large")
-with left:
-    st.subheader(f"Last {WORKING_SET_DAYS} days")
-    if not sector_df.empty:
-        st.caption("Equal weight per covered sector · 0–100 scale")
-        render_radar(scores, "")
-    else:
-        st.info("Only unmapped news is available. See market drivers below.")
-
-with right:
-    st.subheader("Last 24 hours")
-    st.caption(
-        f"{len(day['articles']):,} articles · {coverage['event_count_24h']:,} events · "
-        f"{coverage['publisher_count_24h']:,} publishers"
+st.subheader("Last 24 hours")
+prior = prior_observation(df, end)
+compare_collection = False
+if prior is not None and prior < end - pd.Timedelta(days=1):
+    compare_collection = st.toggle(
+        f"Compare with collection on {fmt_time(prior)}",
+        help="Off: use the immediately preceding 24 hours. On: compare two separate 24-hour "
+             "windows. This is not a daily change and does not affect saved briefs.",
     )
-    if day["articles"].empty:
-        st.info("No coverage in this window. Missing scores are not zeros.")
-    elif not day["previous_count"]:
-        st.info("Previous 24 hours: insufficient coverage to calculate changes.")
-    else:
-        st.caption(f"Change in points vs. previous 24 hours ({day['previous_count']:,} articles).")
-    for group in (METRIC_COLUMNS[:3], METRIC_COLUMNS[3:]):
-        for slot, key in zip(st.columns(3), group, strict=True):
-            value, delta = day["scores"][key], day["deltas"][key]
-            slot.metric(
-                METRIC_LABELS[key], "—" if value is None else f"{value:.1f}",
-                delta=None if delta is None else f"{delta:+.1f} pts", delta_color="off",
-            )
-    if coverage["attention"] is None:
-        st.caption(
-            f"Attention needs recent events and {ATTENTION_MIN_HISTORY_DAYS} comparable days "
-            f"({coverage['history_days']} available)."
-        )
-    else:
-        st.caption("Attention ranks the latest 24-hour event count against earlier daily snapshots.")
-    if day["movers"]:
-        st.markdown("**Largest sector changes**")
-        changes = [{"Sector": row["sector"], **{
-            METRIC_LABELS[key]: f"{value:+.1f}" for key, value in row["metric_changes"].items()
-        }} for row in day["movers"]]
-        st.dataframe(changes, hide_index=True, width="stretch")
-        st.caption("Sectors with coverage in both windows. Daily sector attention is a relative rank.")
+day = day_comparison(df, source_mode, end, baseline_end=prior if compare_collection else None)
+coverage = day["coverage"]
+summary = (
+    f"{len(day['articles']):,} articles · {coverage['event_count_24h']:,} events · "
+    f"{coverage['publisher_count_24h']:,} publishers"
+)
+if day["articles"].empty:
+    st.info("No coverage in this window. Missing scores are not zeros.")
+elif not day["previous_count"]:
+    st.caption(f"{summary}  /  No comparable coverage in the previous 24 hours.")
+elif compare_collection:
+    hours = (end - prior) / pd.Timedelta(hours=1)
+    st.caption(f"{summary}  /  Windows end {hours:.1f} hours apart · {day['previous_count']:,} earlier articles. Not a daily change.")
+else:
+    st.caption(f"{summary}  /  Change vs. previous 24 hours ({day['previous_count']:,} articles).")
+if day["previous_count"] and (day["gained_sectors"] or day["lost_sectors"]):
+    st.caption(
+        f"Coverage changed: {len(day['shared_sectors'])} sectors in common. Each average uses its "
+        "own covered sectors. Sector-based changes are hidden when none overlap."
+    )
 
-brief = read_latest_brief(source_mode)
+with st.container(key="readings"):
+    for slot, key in zip(st.columns(len(METRIC_COLUMNS)), METRIC_COLUMNS, strict=True):
+        value, delta = day["scores"][key], day["deltas"][key]
+        slot.metric(
+            METRIC_LABELS[key], "—" if value is None else f"{value:.1f}",
+            delta=None if delta is None else f"{delta:+.1f} pts", delta_color="off",
+        )
+
+if coverage["attention"] is None:
+    st.caption(
+        f"Attention needs recent events and {ATTENTION_MIN_HISTORY_DAYS} comparable days "
+        f"({coverage['history_days']} available)."
+    )
+else:
+    st.caption("Attention ranks the latest 24-hour event count against earlier daily snapshots.")
+
+with st.container(key="charts"):
+    balance, radar = st.columns([1.15, 1], gap="medium")
+    with balance:
+        st.subheader("Sector balance · 24h")
+        if day["sectors"]["article_count"].gt(0).any():
+            st.caption("Optimism minus fear, in points · Hover for sample sizes.")
+            st.plotly_chart(sector_balance_chart(day["sectors"]), width="stretch", theme=None)
+        else:
+            st.info("No mapped sector coverage in the last 24 hours.")
+    with radar:
+        st.subheader(f"Market profile · {WORKING_SET_DAYS} days")
+        if not sector_df.empty:
+            st.caption("Equal sector weights · Attention is a 24h measure only.")
+            # Don't mix a 24-hour volume percentile into a 30-day profile.
+            market = market_from_sectors(sector_df, attention=None)
+            render_radar({key: value for key, value in market.items() if value is not None}, "")
+        else:
+            st.info("Only unmapped news is available. See market drivers below.")
+
+if day["movers"]:
+    st.subheader("Largest sector changes")
+    changes = [{"Sector": row["sector"], **{
+        METRIC_LABELS[key]: f"{value:+.1f}" for key, value in row["metric_changes"].items()
+    }} for row in day["movers"]]
+    st.dataframe(changes, hide_index=True, width="stretch")
+    st.caption("Sectors with coverage in both windows. Daily sector attention is a relative rank.")
+
+replaying = bool(st.session_state.get("replay_as_of"))
+brief = read_brief_as_of(source_mode, end) if replaying else read_latest_brief(source_mode)
 meta = brief["metadata"]
-if brief["content"]:
-    cutoff = pd.to_datetime(meta.get("data_window_end"), utc=True, errors="coerce")
+cutoff = pd.to_datetime(meta.get("data_window_end"), utc=True, errors="coerce")
+if brief.get("unreadable"):
+    st.warning("The saved brief could not be read. Article scores remain available.")
+elif replaying and not brief["content"]:
+    st.caption("No saved brief at this cutoff. Later briefs are hidden during replay.")
+elif brief["content"]:
     current = (
-        meta.get("pipeline_revision") == PIPELINE_REVISION and pd.notna(cutoff)
+        not replaying and meta.get("pipeline_revision") == PIPELINE_REVISION and pd.notna(cutoff)
         and pd.Timedelta(0) <= end - cutoff < pd.Timedelta(days=1)
     )
     heading = "Daily Market Brief" if current else "Archived Market Brief"
@@ -175,7 +211,7 @@ if brief["content"]:
             f"Generated: {meta.get('generated_at_local', meta.get('generated_at', 'unknown'))}"
         )
         if not current:
-            st.warning("A different window or scoring revision was used. This is not a current comparison.")
+            st.warning("Saved brief, not a new analysis. Check its window and scoring revision before comparing.")
         st.markdown(brief["content"])
 else:
     st.caption("No saved brief for this source. The analysis above uses articles only.")

@@ -22,6 +22,26 @@ class BriefSnapshotSelectionTests(unittest.TestCase):
     snapshot_date = date(2026, 7, 18)
     previous_date = date(2026, 7, 12)
 
+    def test_sector_trend_has_no_future_zero_coverage_or_gap_interpolation(self):
+        from src.daily_snapshots import sector_trend
+
+        def row(day, hour=10, revision=PIPELINE_REVISION, count=1, **overrides):
+            return dict(snapshot_date=date(2026, 7, day), sector="Energy", article_count=count,
+                        pipeline_revision=revision, snapshot_timestamp=f"2026-07-{day:02}T{hour}:00:00Z",
+                        **overrides)
+
+        rows = pd.DataFrame([
+            row(11), row(12), row(13), row(14, count=0), row(15), row(16, revision="r2"),
+            row(17, revision="r2"), row(18, hour=14), row(18, hour=11, revision="r3"),
+            row(18, window_end="2026-07-18T13:00:00Z"), row(19), dict(row(18), sector="Other"),
+        ])
+        end = pd.Timestamp("2026-07-18T12:00:00Z")
+        trend = sector_trend(rows, "Energy", end, 7)
+        self.assertEqual([t.day for t in trend.snapshot_date], [12, 13, 15, 16, 17, 18])
+        self.assertEqual(trend.segment.tolist(), [1, 1, 2, 3, 3, 4])
+        self.assertEqual(trend.pipeline_revision.iloc[-1], "r3")
+        self.assertTrue(sector_trend(rows, "Energy", end + pd.Timedelta(days=60), 30).empty)
+
     def test_sector_snapshots_prefer_active_pipeline_and_latest_fallback(self) -> None:
         rows = pd.DataFrame(
             [

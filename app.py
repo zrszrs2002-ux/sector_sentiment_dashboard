@@ -29,11 +29,13 @@ from src.data_loader import DEMO_DATA_LABEL, REAL_DATA_LABEL, has_real_articles
 from src.brief_generator import generate_daily_brief
 from src.news_collector import collect_rss_news
 from src.sentiment_model import sentiment_backend_status
+from src.ui_helpers import render_cutoff_selector
 
 
 BASE_DIR = Path(__file__).resolve().parent
+st.html(BASE_DIR / "src" / "dashboard.css")
 
-st.sidebar.subheader("Sector sentiment")
+st.sidebar.subheader("Sector sentiment", anchor=False)
 
 real_available = has_real_articles()
 source_options = [REAL_DATA_LABEL, DEMO_DATA_LABEL]
@@ -51,11 +53,12 @@ st.sidebar.radio(
     source_options,
     index=source_options.index(st.session_state["data_source_mode"]),
     key="data_source_mode",
+    horizontal=True,
     help="Real news comes from RSS and is the primary data source; Demo data is only "
     "for offline fallback and testing.",
 )
 
-if st.sidebar.button("Fetch latest news", type="primary"):
+if st.sidebar.button("Fetch latest news", type="primary", icon=":material/refresh:", width="stretch"):
     with st.spinner("Fetching RSS news and refreshing real news data..."):
         try:
             result = collect_rss_news()
@@ -80,10 +83,14 @@ if st.sidebar.button("Fetch latest news", type="primary"):
             if result.get("raw_size_warning"):
                 st.sidebar.warning(result["raw_size_warning"])
 
-if st.sidebar.button("Regenerate brief now"):
+render_cutoff_selector(st.session_state["data_source_mode"])
+
+if st.sidebar.button("Regenerate brief now", icon=":material/article:", width="stretch"):
     st.session_state["confirm_force_brief"] = True
 
 if st.session_state.get("confirm_force_brief"):
+    if st.session_state.get("replay_as_of"):
+        st.sidebar.info("Regeneration uses current news, not the selected historical cutoff.")
     st.sidebar.warning(
         "Confirming will bypass the daily gate and call the brief generation pipeline; "
         "if OPENAI_API_KEY is available this may incur API costs."

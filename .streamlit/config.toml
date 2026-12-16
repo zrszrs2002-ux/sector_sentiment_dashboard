@@ -1,0 +1,17 @@
+[theme]
+baseRadius = "0.65rem"
+headingFontSizes = ["2.05rem", "1.55rem", "1.23rem"]
+
+[theme.light]
+primaryColor = "#08776F"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#EFF4F6"
+textColor = "#132939"
+borderColor = "#D2DFE4"
+
+[theme.dark]
+primaryColor = "#29B4A5"
+backgroundColor = "#0F1823"
+secondaryBackgroundColor = "#182634"
+textColor = "#E8F0F6"
+borderColor = "#304453"

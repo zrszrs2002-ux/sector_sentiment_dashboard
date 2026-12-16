@@ -94,6 +94,7 @@ class DataSourceAndFulltextTests(unittest.TestCase):
         with patch("src.brief_builder.top_driver_articles", return_value=driver):
             rows = _drivers(source_df)
         self.assertEqual(rows[0]["evidence_sentence"], "fulltext evidence")
+        self.assertEqual(rows[0]["evidence_article_id"], "fulltext")
 
     def test_candidate_selection_respects_cache_and_paywall(self) -> None:
         published = datetime.now(UTC).isoformat(timespec="seconds")

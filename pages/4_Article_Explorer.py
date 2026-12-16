@@ -1,9 +1,13 @@
 import pandas as pd
 import streamlit as st
 
+from src.data_loader import REAL_DATA_LABEL, analysis_window
 from src.driver_analysis import collapse_articles_by_event
 from src.rss_sources import split_multi_value
+from src.sector_views import WINDOW_LABELS
 from src.ui_helpers import (
+    article_url,
+    load_dashboard_history,
     load_selected_articles,
     markdown_article_link,
     sentiment_badge_markdown,
@@ -19,6 +23,11 @@ def first_page() -> None:
     st.session_state["explorer_page"] = 1
 
 
+def clear_focus() -> None:
+    st.session_state.pop("report_focus", None)
+    first_page()
+
+
 def facet(label: str, values: pd.Series) -> pd.Series:
     """OR within a facet, AND across facets. Unselected facets do not hide missing values."""
     parts = values.fillna("").map(split_multi_value)
@@ -30,14 +39,28 @@ def facet(label: str, values: pd.Series) -> pd.Series:
 
 
 st.title("Article Explorer")
+focus = st.session_state.get("report_focus")
+if focus and (focus["source"] != st.session_state.get("data_source_mode", REAL_DATA_LABEL)
+              or focus["replay"] != st.session_state.get("replay_as_of")):
+    clear_focus()
+    focus = None
 history_col, group_col = st.columns(2)
-load_all_history = history_col.checkbox(
-    "Load full history", help="Include archived records outside the 30-day window.", on_change=first_page
-)
+if focus:
+    source_mode = focus["source"]
+    end = pd.Timestamp(focus["end"])
+    days = focus["days"]
+    df = analysis_window(load_dashboard_history(source_mode), end, pd.Timedelta(days=days))
+    df = df[df["sector"].eq(focus["sector"])]
+    history_col.button("Clear sector focus", key="clear_focus", on_click=clear_focus)
+    st.info(f"{focus['sector']} · {WINDOW_LABELS[days]} ending {end:%Y-%m-%d %H:%M UTC}")
+else:
+    load_all_history = history_col.checkbox(
+        "Load full history", help="Include archived records outside the 30-day window.", on_change=first_page
+    )
+    df, source_mode = load_selected_articles(load_all_history=load_all_history)
 group_by_event = group_col.checkbox(
     "Group by event", help="Choose the highest-weight article among matching reports.", on_change=first_page
 )
-df, source_mode = load_selected_articles(load_all_history=load_all_history)
 st.caption(f"{source_mode} · Publication times in UTC · Leave filters empty to include all.")
 search_col, date_col = st.columns([3, 2])
 query = search_col.text_input(
@@ -178,7 +201,7 @@ else:
         "source_weight": st.column_config.NumberColumn(format="%.2f"),
     }
     st.dataframe(
-        filtered[display_columns],
+        filtered[display_columns].assign(url=filtered["url"].map(article_url)),
         width="stretch",
         hide_index=True,
         column_config={**url_column_config(), **number_column_config},

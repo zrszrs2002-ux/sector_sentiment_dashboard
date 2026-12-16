@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Iterable
 
+import pandas as pd
+
 from src.config import RSS_SOURCES_PATH
 
 
@@ -23,6 +25,8 @@ class RssSource:
 
 
 def split_multi_value(value: object) -> set[str]:
+    if not isinstance(value, str) and pd.isna(value):
+        return set()
     return {
         item.strip()
         for item in re.split(r"[;|]+", str(value or ""))

@@ -58,6 +58,32 @@ def driver_record(article_id: str, published: datetime, risk: float = 0.0) -> di
 
 
 class SignalQualityTests(unittest.TestCase):
+    def test_event_impact_breakdown_belongs_to_the_report_that_set_the_score(self):
+        from src.config import EVENT_COVERAGE_BOOST
+        from src.brief_builder import _drivers
+
+        now = datetime(2026, 7, 12, tzinfo=UTC)
+        lead = dict(driver_record("lead", now), event_id="shared", publisher="A;B")
+        strong = dict(driver_record("strong", now, 90), event_id="shared", publisher="C",
+                      agg_weight=0.5, uncertainty=20, sentiment_score=-0.8)
+        frame = pd.DataFrame([lead, strong])
+        row = top_driver_articles(frame).iloc[0]
+        self.assertEqual(row.article_id, "lead")
+        self.assertEqual(row.impact_article["article_id"], "strong")
+        self.assertIn("high-intensity", row.driver_reason)
+        parts = row.impact_article["driver_points"]
+        self.assertEqual(parts, {"Risk": 36, "Sentiment": 20, "Uncertainty": 4, "Weight": 7.5})
+        self.assertAlmostEqual(sum(parts.values()) * EVENT_COVERAGE_BOOST, row.driver_score)
+        self.assertEqual(_drivers(frame)[0]["impact_title"], "strong")
+        self.assertNotIn("driver_points", frame)
+
+    def test_missing_publishers_do_not_trigger_a_stored_coverage_boost(self):
+        record = driver_record("missing", datetime(2026, 7, 12, tzinfo=UTC))
+        data = pd.DataFrame([dict(record, publisher=None, source="", source_count=8)])
+        row = top_driver_articles(data).iloc[0]
+        self.assertFalse(row.coverage_boost_applied)
+        self.assertEqual(row.source_count, 0)
+
     def test_no_risk_and_single_weak_macro_hit_are_zero(self) -> None:
         no_risk = tag_article("The company opened a new office and named a director.")
         one_weak = tag_article("Inflation was mentioned in the quarterly update.")

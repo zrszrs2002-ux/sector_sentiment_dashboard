@@ -1,14 +1,19 @@
+from html import escape
+from urllib.parse import quote, urlsplit
+
 import pandas as pd
-import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
-from plotly.subplots import make_subplots
+from plotly.colors import sample_colorscale, unlabel_rgb
 
 from src.config import (
     DATA_DIR, DEMO_PROCESSED_ARTICLES_PATH, METRIC_COLUMNS, METRIC_LABELS,
-    REAL_PROCESSED_ARTICLES_PATH,
+    REAL_PROCESSED_ARTICLES_PATH, WORKING_SET_DAYS,
 )
-from src.data_loader import DEMO_DATA_LABEL, REAL_DATA_LABEL, filter_working_set, load_articles, replay_time
+from src.data_loader import (
+    DEMO_DATA_LABEL, REAL_DATA_LABEL, analysis_window, collection_cutoffs,
+    filter_working_set, load_articles, replay_time,
+)
 
 # Heatmap colors follow metric semantics: green = optimism, red tones = caution metrics, blue = attention.
 _HEATMAP_COLOR_SCALES = {
@@ -146,11 +151,34 @@ def apply_chart_theme(fig: go.Figure, theme_mode: str | None = None) -> None:
     )
 
 
+def article_url(url: object) -> str:
+    """Accept HTTP(S) article links only and encode Markdown delimiter characters."""
+    if not isinstance(url, str):
+        return ""
+    href = url.strip()
+    if any(ord(char) < 32 or char == "\\" for char in href):
+        return ""
+    try:
+        parsed = urlsplit(href)
+        if (parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username is not None
+                or any(c.isspace() for c in parsed.netloc)):
+            return ""
+        # Accessing the port also validates it.
+        if parsed.port == 0:
+            return ""
+    except ValueError:
+        return ""
+    return quote(href, safe=":/?#[]@!$&'*+,;=%~")
+
+
 def markdown_article_link(title: object, url: object) -> str:
-    """Render a title as a clickable Markdown link, falling back to plain text when no valid URL exists."""
-    label = str(title or "Untitled").replace("[", "\\[").replace("]", "\\]")
-    href = str(url or "").strip()
-    return f"[{label}]({href})" if href.startswith(("http://", "https://")) else label
+    """Keep feed headlines inside a single label, including when the URL is missing."""
+    label = " ".join(title.split()) if isinstance(title, str) else ""
+    label = escape(label or "Untitled", quote=False)
+    for char in "\\[]()*_!|~`":
+        label = label.replace(char, "\\" + char)
+    href = article_url(url)
+    return f"[{label}]({href})" if href else label
 
 
 def sentiment_badge_markdown(score: object, precision: int = 3) -> str:
@@ -180,7 +208,7 @@ def metric_bar_chart(
     ``values_by_label`` for per-bar colors.
     """
     full_labels = list(values_by_label.keys())
-    labels = [shorten_label(label, 18) for label in full_labels]
+    labels = full_labels
     values = [float(v) for v in values_by_label.values()]
     bar_colors = color if isinstance(color, list) else [color] * len(labels)
     fig = go.Figure(
@@ -207,15 +235,40 @@ def metric_bar_chart(
     return fig
 
 
+def sector_balance_chart(sectors: pd.DataFrame) -> go.Figure:
+    """Show an explicitly signed spread and its support, with a shared zero axis."""
+    covered = sectors[sectors["article_count"].gt(0)].copy()
+    covered["spread"] = covered["optimism"] - covered["fear"]
+    covered = covered.sort_values("spread", ascending=False, kind="stable")
+    spread = covered["spread"]
+    span = max(10, spread.abs().max() * 1.32)
+    fig = go.Figure(go.Bar(
+        x=spread, y=covered["sector"], orientation="h",
+        marker_color=["#239F91" if x >= 0 else "#E57455" for x in spread],
+        text=[f"{x:+.1f}" for x in spread], textposition="outside", cliponaxis=False,
+        customdata=covered[["optimism", "fear", "article_count", "event_count"]].to_numpy(),
+        hovertemplate=(
+            "<b>%{y}</b><br>Optimism %{customdata[0]:.1f} − Fear %{customdata[1]:.1f}"
+            "<br>Balance %{x:+.1f} pts<br>%{customdata[2]:,.0f} articles · "
+            "%{customdata[3]:,.0f} events<extra></extra>"
+        ),
+    ))
+    apply_chart_theme(fig)
+    fig.update_xaxes(range=[-span, span], showticklabels=False, showgrid=False, zeroline=True,
+                     zerolinecolor="rgba(128,145,160,0.65)")
+    fig.update_yaxes(autorange="reversed", automargin=True, showgrid=False, tickfont_size=11)
+    fig.update_layout(height=330, margin=dict(t=12, b=12, l=4, r=12), bargap=0.4)
+    return fig
+
+
 def count_bar_chart(counts: pd.Series, color: str, height: int = 300, top_n: int = 8) -> go.Figure:
     """Plot the top ``top_n`` value counts horizontally, largest first, without truncating axis text."""
     top_counts = counts.head(top_n).iloc[::-1]
     full_labels = top_counts.index.astype(str).tolist()
-    short_labels = [shorten_label(label, 18) for label in full_labels]
     fig = go.Figure(
         go.Bar(
             x=top_counts.values,
-            y=short_labels,
+            y=full_labels,
             orientation="h",
             marker=dict(color=color, line=dict(width=0)),
             text=top_counts.values,
@@ -229,22 +282,12 @@ def count_bar_chart(counts: pd.Series, color: str, height: int = 300, top_n: int
         height=height,
         margin=dict(t=10, b=36, l=10, r=30),
         xaxis=dict(title=None, automargin=True),
-        yaxis=dict(title=None, automargin=True),
+        yaxis=dict(title=None, automargin=True, tickmode="array", tickvals=full_labels,
+                   ticktext=[shorten_label(label, 18) for label in full_labels]),
         showlegend=False,
     )
     apply_chart_theme(fig)
     return fig
-
-
-def compact_subheader(text: str, size_rem: float = 1.15) -> None:
-    """Smaller, single-line subheader for side-by-side columns where the default
-    st.subheader font size can wrap onto two lines and break horizontal alignment."""
-    st.markdown(
-        f"<div style='font-size:{size_rem}rem; font-weight:700; white-space:nowrap; "
-        "overflow:hidden; text-overflow:ellipsis; margin:0 0 0.3rem 0;'>"
-        f"{text}</div>",
-        unsafe_allow_html=True,
-    )
 
 
 @st.cache_data(show_spinner=False, max_entries=4)
@@ -266,6 +309,24 @@ def load_dashboard_history(source_mode: str) -> pd.DataFrame:
     return _cached_articles(source_mode, tuple(versions))
 
 
+def render_cutoff_selector(source_mode: str) -> None:
+    """Mount in the app shell so the selection survives page changes."""
+    st.session_state["replay_as_of"] = None
+    if source_mode != REAL_DATA_LABEL:
+        return
+    times = collection_cutoffs(load_dashboard_history(source_mode), pd.Timestamp.now(tz="UTC"))
+    if not times:
+        return
+    choice = st.sidebar.selectbox(
+        "Analysis cutoff", ["Automatic", *(t.isoformat() for t in times)],
+        format_func=lambda value: value if value == "Automatic" else f"{pd.Timestamp(value):%Y-%m-%d %H:%M UTC}",
+        help="Replay the last collection of a UTC day with current rules and saved event IDs. "
+             "The collector, brief generator and annotation evaluation always run independently.",
+    )
+    if choice != "Automatic":
+        st.session_state["replay_as_of"] = choice
+
+
 def load_selected_articles(load_all_history: bool = False):
     """An archived view is explicit; never move the publication clock to fit old news."""
     source_mode = st.session_state.get("data_source_mode", REAL_DATA_LABEL)
@@ -274,20 +335,25 @@ def load_selected_articles(load_all_history: bool = False):
         st.warning("Real news is missing or unreadable. Showing the offline demo instead.")
         source_mode = DEMO_DATA_LABEL
         history = load_dashboard_history(source_mode)
-    if load_all_history and not history.empty:
-        return history, source_mode
-
     demo = source_mode == DEMO_DATA_LABEL
-    df = filter_working_set(history, replay=demo)
-    if not demo and df.empty and not history.empty:
-        # Future-dated imports must not move the dashboard into the future.
-        now = pd.Timestamp.now(tz="UTC")
-        past = history[history["collected_at"].le(now) & history["published_at"].le(now)]
-        df = filter_working_set(past, replay=True)
-        if not df.empty:
+    chosen = None if demo else st.session_state.get("replay_as_of")
+    now = pd.Timestamp.now(tz="UTC")
+    if chosen:
+        end = min(pd.Timestamp(chosen), now)
+        st.info(f"Historical replay · {end:%Y-%m-%d %H:%M UTC} · Current rules, retained event IDs.")
+        if load_all_history:
+            return history[history["collected_at"].le(end) & history["published_at"].le(end)].copy(), source_mode
+        df = analysis_window(history, end, pd.Timedelta(days=WORKING_SET_DAYS))
+    elif load_all_history and not history.empty:
+        return history, source_mode
+    else:
+        df = filter_working_set(history, replay=demo)
+    if not demo and not chosen and df.empty and not history.empty:
+        times = collection_cutoffs(history, now)
+        if times:
+            df = analysis_window(history, times[0], pd.Timedelta(days=WORKING_SET_DAYS))
             st.warning(
-                f"Historical replay · as of {replay_time(df):%Y-%m-%d %H:%M UTC}. "
-                "No recent news in the live window. Use Fetch latest news to refresh."
+                f"Historical replay · {times[0]:%Y-%m-%d %H:%M UTC} · No live coverage. Fetch news to refresh."
             )
     elif demo and not df.empty:
         st.info(f"Demo replay · simulated articles as of {replay_time(df):%Y-%m-%d %H:%M UTC}.")
@@ -331,59 +397,48 @@ def heatmap_color_values(
     return positions
 
 
-def render_sector_heatmap(
-    sector_df: pd.DataFrame,
-    height: int = 430,
-    color_mode: str = "relative",
-) -> None:
-    """Render raw scores with either cross-sectional or absolute color scaling."""
-    sectors = sector_df["sector"].astype(str).tolist()
-    fig = make_subplots(
-        rows=1,
-        cols=len(METRIC_COLUMNS),
-        shared_yaxes=True,
-        horizontal_spacing=0.006,
+def _cell_ink(rgb: str) -> str:
+    """Pick black or white text by relative luminance, independent of the app theme."""
+    channels = [c / 255 for c in unlabel_rgb(rgb)]
+    linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    luminance = sum(c * weight for c, weight in zip(linear, (0.2126, 0.7152, 0.0722), strict=True))
+    return "#000" if luminance > 0.179 else "#fff"
+
+
+def heatmap_table(sectors: pd.DataFrame, mode: str) -> str:
+    """Semantic table with fixed-width cells so labels never collide on a phone."""
+    cells = []
+    for key in METRIC_COLUMNS:
+        scale = _HEATMAP_COLOR_SCALES[mode][key]
+        raw = pd.to_numeric(sectors[key], errors="coerce")
+        valid = raw.dropna()
+        positions = heatmap_color_values(valid, mode, sequential=scale in _SEQUENTIAL_SCALES)
+        colors = sample_colorscale(scale, (positions / 100).tolist()) if len(valid) else []
+        colored = iter(colors)
+        column = []
+        for value in raw:
+            if pd.isna(value):
+                column.append('<td>—</td>')
+            else:
+                rgb = next(colored)
+                column.append(f'<td style="background:{rgb};color:{_cell_ink(rgb)}">{value:.1f}</td>')
+        cells.append(column)
+
+    labels = "".join(f'<th scope="col">{METRIC_LABELS[key]}</th>' for key in METRIC_COLUMNS)
+    rows = []
+    for sector, values in zip(sectors["sector"], zip(*cells, strict=True), strict=True):
+        rows.append(f'<tr><th scope="row">{escape(str(sector))}</th>{"".join(values)}</tr>')
+    return (
+        '<div class="sector-matrix" role="region" aria-label="Sector heatmap" tabindex="0">'
+        '<table><thead><tr><th scope="col">Sector</th>' + labels + '</tr></thead>'
+        '<tbody>' + "".join(rows) + '</tbody></table></div>'
     )
-    for idx, column in enumerate(METRIC_COLUMNS, start=1):
-        raw_values = pd.to_numeric(sector_df[column], errors="coerce").fillna(0.0)
-        colorscale = _HEATMAP_COLOR_SCALES[color_mode][column]
-        color_values = heatmap_color_values(
-            raw_values, color_mode, sequential=colorscale in _SEQUENTIAL_SCALES
-        )
-        fig.add_trace(
-            go.Heatmap(
-                z=[[float(value)] for value in color_values],
-                x=[METRIC_LABELS[column]],
-                y=sectors,
-                zmin=0,
-                zmax=100,
-                colorscale=colorscale,
-                showscale=False,
-                text=[[f"{float(value):.1f}"] for value in raw_values],
-                texttemplate="%{text}",
-                textfont={"size": 11},
-                customdata=[[float(value)] for value in raw_values],
-                hovertemplate=f"%{{y}} \u00b7 {METRIC_LABELS[column]}: %{{customdata:.1f}}<extra></extra>",
-            ),
-            row=1,
-            col=idx,
-        )
-    fig.update_yaxes(autorange="reversed", automargin=True)
-    # Show the metric name below each column so the dimension is visible without hovering.
-    fig.update_xaxes(side="bottom", showticklabels=True, tickfont=dict(size=13), automargin=True)
-    fig.update_layout(height=height, margin=dict(l=10, r=10, t=10, b=34))
-    apply_chart_theme(fig)
-    st.plotly_chart(fig, width="stretch", theme=None)
-    if color_mode == "relative":
-        st.caption(
-            "Color legend: color shows each sector's relative position within that "
-            "dimension across covered sectors; cell numbers are raw scores. "
-            "Green = high optimism; red = high fear, uncertainty, disagreement, or risk "
-            "intensity; blue = high attention."
-        )
-    else:
-        st.caption(
-            "Color legend: both color and numbers are scaled on an absolute 0-100 basis. "
-            "Green = high optimism; red = high fear, uncertainty, disagreement, or risk "
-            "intensity; blue = high attention."
-        )
+
+
+def render_sector_heatmap(sector_df: pd.DataFrame, color_mode: str = "relative") -> None:
+    st.html(heatmap_table(sector_df, color_mode))
+    basis = "within each displayed column" if color_mode == "relative" else "on the 0–100 scale"
+    st.caption(
+        f"Color shows position {basis}. Numbers are raw scores. "
+        "High values: green for optimism, blue for attention, red for the other four metrics."
+    )

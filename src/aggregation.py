@@ -16,7 +16,8 @@ from src.config import (
     SECTOR_DAILY_SCORES_PATH,
     SECTORS,
 )
-from src.scoring import WeightGroup, formula_values_from_record, resolve_weights
+from src.rss_sources import distinct_value_count
+from src.scoring import ARTICLE_FORMULA_TERMS, WeightGroup, resolve_weights
 
 
 WEIGHT_COLUMN = "agg_weight"
@@ -72,23 +73,32 @@ def weighted_quantile(values: pd.Series, weights: pd.Series, quantile: float) ->
     return float(ordered.iloc[min(position, len(ordered) - 1)]["value"])
 
 
+def event_keys(df: pd.DataFrame) -> pd.Series:
+    """Resolve missing event IDs without combining unrelated anonymous articles."""
+    def identifiers(field: str) -> pd.Series:
+        if field not in df:
+            return pd.Series("", index=df.index, dtype=str)
+        return df[field].fillna("").astype(str).str.strip()
+
+    events, articles = identifiers("event_id"), identifiers("article_id")
+    keys = events.where(events.ne(""), articles)
+    missing = keys.eq("")
+    if missing.any():
+        prefix = "unidentified-"
+        while keys.str.startswith(prefix).any():
+            prefix += "-"
+        keys.loc[missing] = [f"{prefix}{i}" for i in np.flatnonzero(missing)]
+    return keys
+
+
 def event_representatives(df: pd.DataFrame) -> pd.DataFrame:
     """Keep one highest-aggregation-weight article per event for event-level risk."""
     if df.empty:
         return df.copy()
     working = df.copy()
-    fallback = (
-        working["article_id"].fillna("").astype(str)
-        if "article_id" in working
-        else pd.Series([f"row-{index}" for index in working.index], index=working.index)
-    )
-    if "event_id" in working:
-        event_ids = working["event_id"].fillna("").astype(str).str.strip()
-        working["_event_key"] = event_ids.where(event_ids.ne(""), fallback)
-    else:
-        working["_event_key"] = fallback
+    working["_event_key"] = event_keys(working)
     working["_event_weight"] = safe_weights(working)
-    working["_event_article_id"] = fallback
+    working["_event_article_id"] = working.get("article_id", working["_event_key"]).fillna("").astype(str)
     representatives = working.sort_values(
         ["_event_key", "_event_weight", "_event_article_id"],
         ascending=[True, False, True],
@@ -101,16 +111,8 @@ def event_representatives(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def distinct_publisher_count(df: pd.DataFrame) -> int:
-    publishers: set[str] = set()
-    for row in df.to_dict("records"):
-        value = str(row.get("publisher", "") or "").strip()
-        if not value or value.lower() == "nan":
-            value = str(row.get("source", "") or "").strip()
-        for publisher in value.replace("|", ";").split(";"):
-            clean = publisher.strip()
-            if clean:
-                publishers.add(clean)
-    return len(publishers)
+    sources = df.get("source", [])
+    return distinct_value_count(df.get("publisher", sources), sources)
 
 
 def weighted_pairwise_absolute_distance(
@@ -169,10 +171,15 @@ def apply_article_formula(df: pd.DataFrame, weights: WeightGroup | None = None) 
     if df.empty:
         return df.copy()
     recalculated = df.copy()
-    values = [formula_values_from_record(row, weights) for row in recalculated.to_dict("records")]
-    formula_df = pd.DataFrame(values, index=recalculated.index)
-    for column in ["optimism", "fear", "uncertainty"]:
-        recalculated[column] = formula_df[column]
+    resolved = resolve_weights(weights)
+    for metric, terms in ARTICLE_FORMULA_TERMS.items():
+        score = np.zeros(len(df), dtype=float)
+        for term in terms:
+            coefficient = resolved[metric][term]
+            if term in df and coefficient:
+                values = pd.to_numeric(df[term], errors="coerce").to_numpy(dtype=float, na_value=0.0)
+                score += coefficient * np.where(np.isfinite(values), values, 0.0)
+        recalculated[metric] = np.clip(score, 0.0, 1.0) * 100
     return recalculated
 
 
@@ -258,9 +265,10 @@ def _prepare_attention_history(
 def attention_history_day_counts(
     data_source: str | None = None,
     history: pd.DataFrame | None = None,
+    as_of: pd.Timestamp | None = None,
 ) -> dict[str, int]:
     prepared = _prepare_attention_history(
-        history if history is not None else _read_attention_history(data_source), data_source
+        history if history is not None else _read_attention_history(data_source), data_source, as_of
     )
     if prepared.empty:
         return {sector: 0 for sector in SECTORS}
@@ -433,7 +441,7 @@ def market_coverage(
     """Compare the observed 24h event count to prior, compatible snapshots."""
     from_time = as_of - pd.Timedelta(hours=24)
     recent = df[df["published_at"].between(from_time, as_of, inclusive="right")] if not df.empty else df
-    count = len(event_representatives(recent))
+    count = int(event_keys(recent).nunique())
     required = {"snapshot_date", "data_source", "pipeline_revision", "event_count_24h"}
     counts = pd.Series(dtype=float)
     if required.issubset(history.columns):

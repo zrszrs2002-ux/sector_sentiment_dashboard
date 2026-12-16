@@ -1,6 +1,8 @@
 """Offline page checks: do not touch the collector, real caches or paid services."""
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
@@ -40,6 +42,37 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(any("Archive item" in row.value for row in app.markdown))
         self.assertFalse(any(metric.delta for metric in app.metric))
 
+    def test_balance_includes_support_and_omits_uncovered_sectors(self):
+        from src.ui_helpers import sector_balance_chart
+
+        rows = pd.DataFrame([
+            dict(sector="Energy", optimism=10, fear=35, article_count=5, event_count=4),
+            dict(sector="Technology", optimism=60, fear=12, article_count=7, event_count=6),
+            dict(sector="Materials", optimism=0, fear=0, article_count=0, event_count=0),
+        ])
+        fig = sector_balance_chart(rows)
+        self.assertEqual(list(fig.data[0].x), [48, -25])
+        self.assertEqual(list(fig.data[0].y), ["Technology", "Energy"])
+        self.assertEqual(list(fig.data[0].customdata[0])[-2:], [7, 6])
+        left, right = fig.layout.xaxis.range
+        self.assertEqual(left, -right)
+        self.assertGreater(right, 48)
+
+    def test_macro_only_overview_does_not_draw_empty_sector_charts(self):
+        with patch("src.ui_helpers.load_dashboard_history", return_value=self.frame.assign(sector="Unmapped")):
+            app = self.page("1_Market_Overview.py", REAL_DATA_LABEL)
+            self.assertFalse(app.get("plotly_chart"))
+            self.assertTrue(any("unmapped" in x.value.lower() for x in app.info))
+
+    def test_article_links_tolerate_missing_titles_and_keep_links_inside_the_label(self):
+        from src.ui_helpers import article_url, markdown_article_link
+
+        self.assertEqual(markdown_article_link(pd.NA, float("nan")), "Untitled")
+        self.assertEqual(article_url("https://news.test/page(1)?a=b&c=d"), "https://news.test/page%281%29?a=b&c=d")
+        for bad in ("ftp://test", "https://", "https://[broken", "https://user@news.test", "https://test/\nfoo"):
+            self.assertEqual(article_url(bad), "")
+        self.assertNotIn("](https://other", markdown_article_link("news](https://other)", None))
+
     def test_demo_replays_without_live_dates_and_stops_before_empty_detail(self):
         app = self.page("1_Market_Overview.py", DEMO_DATA_LABEL)
         self.assertEqual(app.metric[0].value, "1")
@@ -48,6 +81,20 @@ class DashboardTests(unittest.TestCase):
             detail = self.page("3_Sector_Detail.py", DEMO_DATA_LABEL)
             self.assertFalse(detail.selectbox)
             self.assertTrue(detail.info)
+
+    def test_sparse_archive_offers_an_explicit_non_daily_comparison(self):
+        older = self.frame.copy()
+        for field in ("published_at", "collected_at"):
+            older[field] -= pd.Timedelta(days=4)
+        older["p_positive"] = 0.4
+        with patch("src.ui_helpers.load_dashboard_history",
+                   return_value=pd.concat([older, self.frame], ignore_index=True)):
+            app = self.page("1_Market_Overview.py", REAL_DATA_LABEL)
+            self.assertFalse(any(x.delta for x in app.metric))
+            app.toggle[0].set_value(True).run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any("28.0" in x.delta for x in app.metric))
+            self.assertTrue(any("96" in x.value and "hours apart" in x.value for x in app.caption))
 
     def test_explorer_never_shows_nan_as_a_risk(self):
         app = self.page("4_Article_Explorer.py", REAL_DATA_LABEL)
@@ -100,3 +147,78 @@ class DashboardTests(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertEqual(app.metric[0].value, "10")
             self.assertTrue(any("Story 00" in item.value for item in app.markdown))
+
+    def test_select_collection_day_excludes_later_backfills_even_in_history(self):
+        frame = pd.concat([self.frame] * 4, ignore_index=True)
+        frame["collected_at"] += pd.to_timedelta([0, 1, 24, 25], unit="h")
+        frame["title"] = ["Early", "At cutoff", "Backfill", "Failed"]
+        frame.loc[3, "processing_error"] = "invalid"
+        with patch("src.ui_helpers.load_dashboard_history", return_value=frame), \
+                patch("src.data_loader.has_real_articles", return_value=True), \
+                patch("src.brief_generator.read_latest_brief", return_value={
+                    "content": "Future brief", "metadata": {"data_window_end": "2020-01-02T13:00:00Z"}
+                }):
+            app = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=20).run()
+            replay = next(x for x in app.sidebar.selectbox if x.label == "Analysis cutoff")
+            self.assertEqual(len(replay.options), 3)
+            replay.select_index(2).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.metric[0].value, "2")
+            self.assertFalse(any("Future brief" in x.value for x in app.markdown))
+            app.switch_page("pages/4_Article_Explorer.py").run()
+            app.checkbox[0].check().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.metric[0].value, "2")
+            self.assertFalse(any("Backfill" in x.value for x in app.markdown))
+
+    def test_comparison_can_switch_windows_and_filter_out_small_samples(self):
+        app = self.page("2_Sector_Comparison.py", REAL_DATA_LABEL)
+        app.selectbox[0].set_value(1).run()
+        self.assertFalse(app.exception)
+        self.assertTrue(app.dataframe[0].value["Previous"].isna().all())
+        app.selectbox[2].set_value(5).run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("Lower the minimum" in msg.value for msg in app.info))
+
+    def test_drilldown_preserves_sector_exact_window_and_event_evidence(self):
+        frame = pd.concat([self.frame] * 4, ignore_index=True)
+        frame["sector"] = ["Energy", "Energy", "Energy", "Technology"]
+        frame["title"] = ["Representative", "Reprint", "Earlier", "Unrelated"]
+        frame["published_at"] -= pd.to_timedelta([0, 1, 24, 0], unit="h")
+        frame["risk_intensity"] = [73, 97, 27, 16]
+        frame["risk_evidence"] = ["Matched evidence", "Other report", "Past risk", "Other sector"]
+        frame["sentiment_score"] = -0.5
+        with patch("src.ui_helpers.load_dashboard_history", return_value=frame), \
+                patch("streamlit.switch_page") as navigate:
+            app = self.page("2_Sector_Comparison.py", REAL_DATA_LABEL)
+            app.selectbox[0].set_value(1).run()
+            app.selectbox(key="inspect_target").set_value("Energy")
+            app.button(key="inspect").click().run()
+            navigate.assert_called_once_with("pages/3_Sector_Detail.py")
+            detail = AppTest.from_file(str(PROJECT_ROOT / "pages/3_Sector_Detail.py"))
+            detail.session_state["inspect_request"] = app.session_state["inspect_request"]
+            detail.run()
+            self.assertFalse(detail.exception)
+            self.assertEqual(detail.selectbox(key="detail_sector").value, "Energy")
+            self.assertTrue(any("Matched evidence" in x.value for x in detail.caption))
+            self.assertFalse(any("Other report" in x.value for x in detail.caption))
+            detail.button(key="open_reports").click().run()
+            navigate.assert_called_with("pages/4_Article_Explorer.py")
+            explorer = AppTest.from_file(str(PROJECT_ROOT / "pages/4_Article_Explorer.py"))
+            explorer.session_state["report_focus"] = detail.session_state["report_focus"]
+            explorer.run()
+            self.assertFalse(explorer.exception)
+            self.assertEqual(explorer.metric[0].value, "2")
+            explorer.button(key="clear_focus").click().run()
+            self.assertEqual(explorer.metric[0].value, "4")
+
+    def test_evaluation_disables_resampling_when_existing_labels_cannot_be_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "annotation_blind.csv"
+            path.write_bytes(b"")
+            with patch("src.config.ANNOTATION_BLIND_PATH", path):
+                app = AppTest.from_file(str(PROJECT_ROOT / "pages/5_Evaluation.py"), default_timeout=20).run()
+                self.assertFalse(app.exception)
+                self.assertTrue(next(x for x in app.button if x.label.startswith("Generate ")).disabled)
+                self.assertTrue(any("resampling is unavailable" in x.value for x in app.warning))
+                self.assertEqual(path.read_bytes(), b"")

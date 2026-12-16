@@ -39,7 +39,7 @@ def _read_articles(data_path: Path) -> pd.DataFrame:
     df = df.reindex(columns=EXPECTED_ARTICLE_COLUMNS)
 
     for column in ["published_at", "collected_at"]:
-        df[column] = pd.to_datetime(df[column], utc=True, errors="coerce")
+        df[column] = pd.to_datetime(df[column], utc=True, errors="coerce", format="mixed")
 
     numeric_columns = [
         "p_positive",
@@ -94,14 +94,29 @@ def replay_time(df: pd.DataFrame) -> pd.Timestamp:
     return df["published_at"].max() if pd.isna(collected) else collected
 
 
+def collection_cutoffs(df: pd.DataFrame, now: pd.Timestamp) -> list[pd.Timestamp]:
+    """Latest usable observation on each UTC day, newest first. Not publication dates."""
+    if df.empty:
+        return []
+    collected = df["collected_at"]
+    published = df["published_at"]
+    usable = collected.le(now) & published.le(collected) & (
+        published > collected - pd.Timedelta(days=WORKING_SET_DAYS)
+    )
+    if "processing_error" in df:
+        usable &= df["processing_error"].fillna("").eq("")
+    times = collected[usable]
+    return times.groupby(times.dt.normalize()).max().sort_values(ascending=False).tolist()
+
+
 def analysis_window(
     df: pd.DataFrame, end: pd.Timestamp, duration: pd.Timedelta
 ) -> pd.DataFrame:
     """Articles known by end, in (end - duration, end]. Never mutate stored weights."""
     if df.empty:
         return df.copy()
-    published = pd.to_datetime(df["published_at"], errors="coerce", utc=True)
-    collected = pd.to_datetime(df["collected_at"], errors="coerce", utc=True)
+    published = pd.to_datetime(df["published_at"], errors="coerce", utc=True, format="mixed")
+    collected = pd.to_datetime(df["collected_at"], errors="coerce", utc=True, format="mixed")
     mask = published.gt(end - duration) & published.le(end) & collected.le(end)
     if "processing_error" in df:
         mask &= df["processing_error"].fillna("").eq("")
