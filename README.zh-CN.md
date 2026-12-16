@@ -23,7 +23,7 @@
 - 市场总览（Market Overview）：展示市场层面的六维指标、行业热力图、每日简报，以及按事件折叠的市场主要驱动因素（Top Market Drivers）。每个事件都可以展开查看全部相关报道。未映射到具体行业的宏观新闻会进入市场简报和 Top Drivers，但不分配到行业聚合中。
 - 行业对比（Sector Comparison）：在 11 个 GICS 风格行业之间比较乐观度（Optimism）、恐惧度（Fear）、不确定性（Uncertainty）、关注度（Attention）、分歧度（Disagreement）和风险强度（Risk Intensity）。
 - 行业详情（Sector Detail）：展示行业雷达图、趋势框架、重点公司、主题、证据句和高风险新闻。
-- 文章浏览器（Article Explorer）：展示处理后的文章，可按发布时间、发布方、行业和风险类别筛选，也可选择按 `event_id` 分组。URL 可直接点击。
+- 文章浏览器（Article Explorer）：按标题、代码、公司、主题或事件 ID 搜索，可组合筛选 UTC 日期、行业、风险、发布方及 RSS 来源。留空表示不限；只选一个日期时显示当天。按事件分组发生在筛选后，可展开匹配的报道。卡片每页 12 条，也可切换到完整表格。
 - 评估（Evaluation）：提供 300 条分层盲标流程、全中性基线 / 词典 / FinBERT 三方分类对比、混淆矩阵、风险与证据指标、FinBERT 校准和错误分析。六维公式的描述性对比单独成节。
 - RSS 采集：20 个启用中的源定义统一在外部文件 `data/rss_sources.json` 中管理，涵盖 Yahoo 股票代码模板、CNBC 各栏目、MarketWatch 各栏目、Google News、Nasdaq、Benzinga、The Motley Fool、Investing.com、Fortune、Business Insider 和 NYT Business。已停止服务的 Reuters RSS 不再使用。
 

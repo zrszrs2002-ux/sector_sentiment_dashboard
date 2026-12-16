@@ -2,6 +2,7 @@ import pandas as pd
 import streamlit as st
 
 from src.driver_analysis import collapse_articles_by_event
+from src.rss_sources import split_multi_value
 from src.ui_helpers import (
     load_selected_articles,
     markdown_article_link,
@@ -10,99 +11,94 @@ from src.ui_helpers import (
 )
 
 
-st.title("Article Explorer")
-st.caption("Showing processed news. agg_weight is the aggregation weight and is not the same as sector-level attention.")
-
-option_col1, option_col2 = st.columns(2)
-with option_col1:
-    load_all_history = st.checkbox(
-        "Load full history", value=False, help="Only the last-30-day working set loads by default; check this to read the full accumulated history."
-    )
-with option_col2:
-    group_by_event = st.checkbox(
-        "Group by event", value=False, help="Show only the highest agg_weight representative article per event_id."
-    )
-
-df, source_mode = load_selected_articles(load_all_history=load_all_history)
-st.caption(f"Current data source: {source_mode}")
-
-valid_times = df["published_at"].dropna()
-time_filtered = df.copy()
-if not valid_times.empty:
-    min_date = valid_times.min().date()
-    max_date = valid_times.max().date()
-    selected_date_range = st.date_input(
-        "Publish date range",
-        value=(min_date, max_date),
-        min_value=min_date,
-        max_value=max_date,
-    )
-    if isinstance(selected_date_range, tuple) and len(selected_date_range) == 2:
-        start_date, end_date = selected_date_range
-        start_ts = pd.Timestamp(start_date, tz="UTC")
-        end_ts = pd.Timestamp(end_date, tz="UTC") + pd.Timedelta(days=1)
-        time_filtered = df[(df["published_at"] >= start_ts) & (df["published_at"] < end_ts)].copy()
-    else:
-        selected_date = selected_date_range
-        start_ts = pd.Timestamp(selected_date, tz="UTC")
-        end_ts = start_ts + pd.Timedelta(days=1)
-        time_filtered = df[(df["published_at"] >= start_ts) & (df["published_at"] < end_ts)].copy()
-
+PAGE_SIZE = 12
 NO_RISK_LABEL = "No risk"
 
 
-def risk_set(value: object) -> frozenset[str]:
-    """risk_category allows semicolon-separated multi-labels and blanks; blanks fall
-    under the "No risk" filter option."""
-    if pd.isna(value):
-        return frozenset({NO_RISK_LABEL})
-    parts = frozenset(part.strip() for part in str(value or "").split(";") if part.strip())
-    return parts if parts else frozenset({NO_RISK_LABEL})
+def first_page() -> None:
+    st.session_state["explorer_page"] = 1
 
 
-time_filtered["risk_category"] = time_filtered["risk_category"].fillna("").replace("", NO_RISK_LABEL)
-time_filtered.loc[time_filtered["processing_error"].fillna("").ne(""), "risk_category"] = "Processing failed"
-time_filtered["_risk_set"] = time_filtered["risk_category"].map(risk_set)
+def facet(label: str, values: pd.Series) -> pd.Series:
+    """OR within a facet, AND across facets. Unselected facets do not hide missing values."""
+    parts = values.fillna("").map(split_multi_value)
+    options = sorted({item for row in parts for item in row}, key=str.casefold)
+    chosen = st.multiselect(label, options, placeholder="All", on_change=first_page)
+    if not chosen:
+        return pd.Series(True, index=values.index)
+    return parts.map(set(chosen).isdisjoint).eq(False)
 
-source_options = sorted(time_filtered["source"].dropna().unique().tolist())
-sector_options = sorted(time_filtered["sector"].dropna().unique().tolist())
-risk_options = sorted(set().union(*time_filtered["_risk_set"]) if len(time_filtered) else set())
 
-col1, col2, col3 = st.columns(3)
-with col1:
-    selected_sources = st.multiselect("News source", source_options, default=source_options)
-with col2:
-    selected_sectors = st.multiselect("Sector", sector_options, default=sector_options)
-with col3:
-    selected_risks = st.multiselect("Risk category", risk_options, default=risk_options)
-
-sort_mode = st.radio(
-    "Sort by",
-    ["sentiment_score: high to low", "sentiment_score: low to high", "risk_intensity: high to low"],
-    horizontal=True,
+st.title("Article Explorer")
+history_col, group_col = st.columns(2)
+load_all_history = history_col.checkbox(
+    "Load full history", help="Include archived records outside the 30-day window.", on_change=first_page
 )
+group_by_event = group_col.checkbox(
+    "Group by event", help="Choose the highest-weight article among matching reports.", on_change=first_page
+)
+df, source_mode = load_selected_articles(load_all_history=load_all_history)
+st.caption(f"{source_mode} · Publication times in UTC · Leave filters empty to include all.")
+search_col, date_col = st.columns([3, 2])
+query = search_col.text_input(
+    "Search", placeholder="Headline, ticker, company, topic or event ID", on_change=first_page
+).strip()
+valid_times = df["published_at"].dropna()
+if not valid_times.empty:
+    first, last = valid_times.min().date(), valid_times.max().date()
+    dates = date_col.date_input(
+        "Publish date range", value=(first, last), min_value=first, max_value=last, on_change=first_page
+    )
+    if dates:
+        # During range entry Streamlit returns a one-element tuple; clearing returns ().
+        start = pd.Timestamp(dates[0], tz="UTC")
+        stop = pd.Timestamp(dates[-1], tz="UTC") + pd.Timedelta(days=1)
+        df = df[df["published_at"].between(start, stop, inclusive="left")]
+        if len(dates) == 1:
+            date_col.caption("Showing one day. Select an end date to extend the range.")
 
-selected_risk_set = set(selected_risks)
-filtered_articles = time_filtered[
-    time_filtered["source"].isin(selected_sources)
-    & time_filtered["sector"].isin(selected_sectors)
-    & time_filtered["_risk_set"].map(lambda risks: bool(risks & selected_risk_set))
-].copy()
-filtered_articles = filtered_articles.drop(columns=["_risk_set"])
+df = df.copy()
+df["risk_category"] = df["risk_category"].fillna("").str.strip().replace("", NO_RISK_LABEL)
+df.loc[df["processing_error"].fillna("").ne(""), "risk_category"] = "Processing failed"
+df["sector"] = df["sector"].fillna("").replace("", "Unmapped")
+df["publisher"] = df["publisher"].fillna("").replace("", pd.NA).fillna(df["source"])
 
+matches = pd.Series(True, index=df.index)
+for col, (label, field) in zip(st.columns(4), [
+    ("Sector", "sector"), ("Risk category", "risk_category"),
+    ("Publisher", "publisher"), ("News source", "source"),
+], strict=True):
+    with col:
+        matches &= facet(label, df[field])
+if query:
+    fields = ["title", "tickers", "companies", "topic", "event_id"]
+    matches &= df[fields].apply(
+        lambda column: column.astype("string").str.contains(query, case=False, regex=False, na=False)
+    ).any(axis=1)
+
+sorts = {
+    "Newest first": ("published_at", False),
+    "Highest risk": ("risk_intensity", False),
+    "Most positive": ("sentiment_score", False),
+    "Most negative": ("sentiment_score", True),
+}
+sort_col, view_col = st.columns(2)
+sort_mode = sort_col.selectbox("Sort by", list(sorts), on_change=first_page)
+view_mode = view_col.radio(
+    "Result view", ["Card view (clickable titles)", "Full table"], horizontal=True,
+    key="article_explorer_view_mode",
+)
+filtered_articles = df.loc[matches]
 filtered = collapse_articles_by_event(filtered_articles) if group_by_event else filtered_articles
-
-if sort_mode == "sentiment_score: high to low":
-    filtered = filtered.sort_values("sentiment_score", ascending=False)
-elif sort_mode == "sentiment_score: low to high":
-    filtered = filtered.sort_values("sentiment_score", ascending=True)
-else:
-    filtered = filtered.sort_values("risk_intensity", ascending=False)
-
+field, ascending = sorts[sort_mode]
+filtered = filtered.sort_values(field, ascending=ascending, kind="stable")
 metric_label = "Events after filtering" if group_by_event else "Articles after filtering"
 st.metric(metric_label, len(filtered))
+if filtered.empty:
+    st.info("No matching articles. Clear a filter or extend the date range.")
+    st.stop()
 if group_by_event:
-    st.caption(f"These events contain {len(filtered_articles)} individual articles in total; grouping only affects display.")
+    st.caption(f"{len(filtered_articles):,} matching articles · Grouping applies after filtering.")
 
 detail_columns = [
     "event_id",
@@ -139,40 +135,37 @@ detail_number_format = {
     "source_weight": "{:.2f}",
 }
 
-view_mode = st.radio(
-    "Result view",
-    ["Card view (clickable titles)", "Full table"],
-    horizontal=True,
-    key="article_explorer_view_mode",
-)
-
 if view_mode == "Card view (clickable titles)":
-    max_cards = 50
-    cards_to_show = filtered.head(max_cards)
-    if len(filtered) > max_cards:
-        st.caption(f"{len(filtered)} total; card view shows the first {max_cards}. To see everything, switch to \u201cFull table\u201d or narrow down with the filters.")
-    for _, row in cards_to_show.iterrows():
+    page_count = (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE
+    page = 1
+    if page_count > 1:
+        if st.session_state.get("explorer_page", 1) > page_count:
+            first_page()
+        page = st.number_input("Page", 1, page_count, key="explorer_page", width=140)
+    start = (page - 1) * PAGE_SIZE
+    cards = filtered.iloc[start:start + PAGE_SIZE]
+    st.caption(f"Showing {start + 1:,}–{start + len(cards):,} of {len(filtered):,} · Page {page} of {page_count}")
+    for row in cards.to_dict("records"):
         with st.container(border=True):
-            st.markdown(f"##### {markdown_article_link(row.get('title'), row.get('url'))}")
-            badge_col1, badge_col2, badge_col3 = st.columns([1, 1, 1.4])
-            with badge_col1:
-                st.markdown(f"\U0001f3f7\ufe0f **Sector** \u00b7 {row.get('sector', '') or 'Unmapped'}")
-            with badge_col2:
-                risk_label = str(row.get("risk_category") or "") or NO_RISK_LABEL
-                st.markdown(f"\u26a0\ufe0f **Risk category** \u00b7 {risk_label}")
-            with badge_col3:
-                st.markdown(sentiment_badge_markdown(row.get("sentiment_score")), unsafe_allow_html=True)
-            with st.expander("View all fields"):
+            st.markdown(f"**{markdown_article_link(row['title'], row['url'])}**")
+            stamp = row["published_at"]
+            when = stamp.strftime("%Y-%m-%d %H:%M UTC") if pd.notna(stamp) else "Time unknown"
+            st.caption(f"{when} · {row['publisher']} · {row['sector']} · {row['risk_category']}")
+            st.markdown(sentiment_badge_markdown(row["sentiment_score"]), unsafe_allow_html=True)
+            if group_by_event and row["event_article_count"] > 1:
+                with st.expander(f"All {row['event_article_count']} matching reports"):
+                    for member in row["event_articles"]:
+                        st.markdown(f"- {markdown_article_link(member['title'], member['url'])} · {member['publisher']}")
+            with st.expander("Article details"):
+                details = {}
                 for column in detail_columns:
-                    if column not in row:
-                        continue
                     value = row.get(column)
+                    if pd.isna(value) or value == "":
+                        continue
                     if column in detail_number_format:
-                        try:
-                            value = detail_number_format[column].format(float(value))
-                        except (TypeError, ValueError):
-                            pass
-                    st.write(f"**{column}**: {value}")
+                        value = detail_number_format[column].format(float(value))
+                    details[column] = str(value)
+                st.table(pd.Series(details, name="Value").to_frame())
 else:
     display_columns = ["title", "sector", "risk_category", *detail_columns, "url"]
     number_column_config = {
