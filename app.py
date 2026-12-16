@@ -6,6 +6,10 @@ import streamlit as st
 
 
 def bridge_streamlit_secrets() -> None:
+    # With no secrets present, avoid forcing Streamlit's missing-file error.
+    # Some Windows sandbox paths contain braces, which its formatter interprets as keys.
+    if not any(Path(name).expanduser().exists() for name in st.get_option("secrets.files")):
+        return
     try:
         for key, value in st.secrets.items():
             os.environ.setdefault(str(key), str(value))
@@ -35,6 +39,7 @@ from src.ui_helpers import render_cutoff_selector
 
 BASE_DIR = Path(__file__).resolve().parent
 st.html(BASE_DIR / "src" / "dashboard.css")
+
 
 @st.fragment(run_every=60)
 def follow_local_scans():

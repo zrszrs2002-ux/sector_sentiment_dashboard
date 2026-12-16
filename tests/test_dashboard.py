@@ -159,6 +159,7 @@ class DashboardTests(unittest.TestCase):
                     "content": "Future brief", "metadata": {"data_window_end": "2020-01-02T13:00:00Z"}
                 }):
             app = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=20).run()
+            self.assertFalse(app.exception)
             replay = next(x for x in app.sidebar.selectbox if x.label == "Analysis cutoff")
             self.assertEqual(len(replay.options), 3)
             replay.select_index(2).run()

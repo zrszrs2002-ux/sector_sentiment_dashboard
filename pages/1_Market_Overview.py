@@ -239,14 +239,14 @@ with analytics:
     st.subheader("行业热力图 · 30 天")
     heatmap_mode = st.radio(
         "热力图色阶",
-        options=["同行业指标横向比较", "绝对值 0–100"],
+        options=["同一指标跨板块比较", "绝对值 0–100"],
         horizontal=True,
         key="market_heatmap_color_mode",
     )
     if not sector_df.empty:
         render_sector_heatmap(
             sector_df,
-            color_mode="relative" if heatmap_mode == "同行业指标横向比较" else "absolute",
+            color_mode="relative" if heatmap_mode == "同一指标跨板块比较" else "absolute",
         )
     if not sector_df.empty:
         st.subheader("30 天 · 行业等权画像")
