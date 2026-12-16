@@ -112,6 +112,8 @@ Baseline 使用相同的函数，权重分别为 `1/0/0`、`1/0/0` 和 `0.6/0.4/
 
 ## 6. 本地运行
 
+Windows：配置好环境后，双击项目根目录的 **启动看板.cmd**。它优先使用本项目的 `.venv`，只监听 `127.0.0.1`，默认端口 8501；端口被占用时会自动另选空闲端口。重复双击只会重新打开当前看板。保留运行窗口，按 Ctrl+C 或双击 **停止看板.cmd** 退出。启动只读取本地数据，点侧栏 **Fetch latest news** 才会联网刷新。没有 API 密钥时使用规则简报，不会显示成 Luna 生成。
+
 ```bash
 cd sector_sentiment_dashboard
 python setup_env.py
@@ -185,7 +187,7 @@ Community Cloud 的容器文件系统是临时性的。运行时生成的 RSS �
 - 摘要处理完成后，系统从当前 UTC 日内挑选全文抓取候选：Top Driver 候选、`|sentiment_score| >= 0.5` 的文章、`risk_intensity >= 60` 的文章，以及多文章事件的代表文章。每次运行最多处理 30 篇，请求间隔至少一秒，超时 10 秒，失败不重试。成功抓到全文的文章会批量重新评分，随后重写当日快照，最后执行简报门控。
 - 全文处理后统一发布一次。每日快照记录 30 天 UTC 窗口、来源、公式和流水线版本。最近 24 小时没有可用文章时不发布新快照或简报。旧记录保留，趋势图同日只取一个修订版本，不跨版本连线。
 - `BRIEF_GENERATION_HOUR_LOCAL` 按本地日期和数据来源分别限制每日自动简报。真实新闻继续使用 `data/latest_brief.md` 和 `data/briefs/`；Demo 使用 `data/latest_brief_demo.md` 和 `data/briefs/demo/`。强制生成也不能绕过空窗口检查，绝不用 Demo 替代真实新闻生成简报。
-- LLM 简报使用官方 OpenAI Python SDK，从环境变量读取 `OPENAI_API_KEY`。运行时依次尝试 `gpt-5.6-terra` 和 `gpt-5.5`；`models.list()` 只作参考，不作为硬性的可用性判断。首选模型第一次返回 HTTP 429 时，等待五秒后重试一次。如果仍然持续限流，或者模型不存在、未授权、容量已满、暂时不可用，就尝试下一个候选模型。如果所有候选都失败、未配置密钥、SDK 不可用或出现其他 API 错误，则改用基于规则的模板，流水线继续运行。每次生成都会记录各候选模型的尝试情况、结果、最终使用的模型和原因，并把这些元数据同时写入最新简报和带日期的简报。AI 简报分为五个部分：核心观点（Core View）、市场概览（Market Overview）、行业与事件深度分析（Sector and Event Deep Dive）、风险与明日关注清单（Risks and Tomorrow's Watch List）、数据范围与免责声明（Data Scope and Disclaimer），目标篇幅为 900-1,200 词。页面署名显示实际生成成功的模型。Streamlit 只读取所选来源的已保存简报，渲染页面时从不调用 LLM API。
+- LLM 简报使用官方 OpenAI Python SDK，从环境变量读取 `OPENAI_API_KEY`。运行时依次尝试 `gpt-6-luna` 和 `gpt-5.5`；`models.list()` 只作参考，不作为硬性的可用性判断。首选模型第一次返回 HTTP 429 时，等待五秒后重试一次。如果仍然持续限流，或者模型不存在、未授权、容量已满、暂时不可用，就尝试下一个候选模型。如果所有候选都失败、未配置密钥、SDK 不可用或出现其他 API 错误，则改用基于规则的模板，流水线继续运行。每次生成都会记录各候选模型的尝试情况、结果、最终使用的模型和原因，并把这些元数据同时写入最新简报和带日期的简报。AI 简报分为五个部分：核心观点（Core View）、市场概览（Market Overview）、行业与事件深度分析（Sector and Event Deep Dive）、风险与明日关注清单（Risks and Tomorrow's Watch List）、数据范围与免责声明（Data Scope and Disclaimer），目标篇幅为 900-1,200 词。页面署名显示实际生成成功的模型。Streamlit 只读取所选来源的已保存简报，渲染页面时从不调用 LLM API。
 - RSS 只覆盖最近几天。30 天趋势需要持续采集，因此在初始积累期内，真实新闻的趋势图比较稀疏是预期中的情况。
 
 在本地启用 LLM 之前，先在 PowerShell 中设置 API 密钥：

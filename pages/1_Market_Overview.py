@@ -205,13 +205,16 @@ elif brief["content"]:
         and pd.Timedelta(0) <= end - cutoff < pd.Timedelta(days=1)
     )
     heading = "Daily Market Brief" if current else "Archived Market Brief"
-    with st.expander(f"{heading} · {fmt_time(cutoff)}", expanded=False):
+    attribution = meta.get("model_id") or meta.get("summary_source") or "Unknown source"
+    with st.expander(f"{heading} · {fmt_time(cutoff)} · {attribution}", expanded=False):
         st.caption(
             f"{source_mode} · {meta.get('summary_source', 'Rule template')} {meta.get('model_id', '')} · "
             f"Generated: {meta.get('generated_at_local', meta.get('generated_at', 'unknown'))}"
         )
         if not current:
             st.warning("Saved brief, not a new analysis. Check its window and scoring revision before comparing.")
+        if meta.get("fallback_reason") == "missing_api_key":
+            st.caption("No API key was configured when this brief was created. It uses the local rule template.")
         st.markdown(brief["content"])
 else:
     st.caption("No saved brief for this source. The analysis above uses articles only.")

@@ -6,6 +6,7 @@ venv/
 env/
 
 .streamlit/secrets.toml
+.dashboard-run/
 .env
 *.env
 
