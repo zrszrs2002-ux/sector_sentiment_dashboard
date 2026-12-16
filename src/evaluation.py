@@ -307,7 +307,7 @@ def formula_rank_changes(
         suffixes=("_baseline", "_enhanced"),
     )
     component_means = _component_means(df)
-    history_days = attention_history_day_counts(data_source=data_source)
+    history_days = attention_history_day_counts(data_source=data_source, as_of=df.attrs.get("as_of"))
     rows: list[dict[str, float | str]] = []
     for metric in METRIC_COLUMNS:
         metric_rows = merged[["sector", f"{metric}_baseline", f"{metric}_enhanced"]].copy()

@@ -7,6 +7,13 @@
     letter-spacing: -0.035em;
     padding-bottom: 0.25rem;
 }
+[data-testid="stSidebar"] button[kind="primary"] {
+    background-color: #08776F;
+    color: #fff;
+}
+[data-testid="stSidebar"] button[kind="primary"]:hover {
+    background-color: #066860;
+}
 [data-testid="stMetricValue"] {
     font-variant-numeric: tabular-nums;
     font-weight: 600;
@@ -50,4 +57,31 @@
     .st-key-readings [data-testid="stHorizontalBlock"] {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+}
+.sector-matrix {
+    overflow-x: auto;
+}
+.sector-matrix table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 3px;
+    font-size: 0.83rem;
+    font-variant-numeric: tabular-nums;
+}
+.sector-matrix :is(td,th) {
+    padding: 0.5rem 0.6rem;
+    text-align: center;
+    border: none;
+    border-radius: 0.3rem;
+}
+.sector-matrix th:first-child {
+    position: sticky;
+    left: 0;
+    background: var(--st-secondary-background-color, #233A4D);
+    color: var(--st-text-color, white);
+    text-align: left;
+    min-width: 7rem;
+}
+.sector-matrix thead th:not(:first-child) {
+    white-space: nowrap;
 }

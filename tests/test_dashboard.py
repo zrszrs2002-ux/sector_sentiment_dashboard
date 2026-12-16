@@ -159,3 +159,12 @@ class DashboardTests(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertEqual(app.metric[0].value, "2")
             self.assertFalse(any("Backfill" in x.value for x in app.markdown))
+
+    def test_comparison_can_switch_windows_and_filter_out_small_samples(self):
+        app = self.page("2_Sector_Comparison.py", REAL_DATA_LABEL)
+        app.selectbox[0].set_value(1).run()
+        self.assertFalse(app.exception)
+        self.assertTrue(app.dataframe[0].value["Previous"].isna().all())
+        app.selectbox[2].set_value(5).run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("Lower the minimum" in msg.value for msg in app.info))

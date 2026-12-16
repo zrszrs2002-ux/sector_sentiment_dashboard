@@ -10,7 +10,7 @@ textColor = "#132939"
 borderColor = "#D2DFE4"
 
 [theme.dark]
-primaryColor = "#0B7F75"
+primaryColor = "#29B4A5"
 backgroundColor = "#0F1823"
 secondaryBackgroundColor = "#182634"
 textColor = "#E8F0F6"

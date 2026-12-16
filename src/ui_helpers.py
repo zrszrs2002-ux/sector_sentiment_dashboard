@@ -1,8 +1,9 @@
+from html import escape
+
 import pandas as pd
-import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
-from plotly.subplots import make_subplots
+from plotly.colors import sample_colorscale, unlabel_rgb
 
 from src.config import (
     DATA_DIR, DEMO_PROCESSED_ARTICLES_PATH, METRIC_COLUMNS, METRIC_LABELS,
@@ -183,7 +184,7 @@ def metric_bar_chart(
     ``values_by_label`` for per-bar colors.
     """
     full_labels = list(values_by_label.keys())
-    labels = [shorten_label(label, 18) for label in full_labels]
+    labels = full_labels
     values = [float(v) for v in values_by_label.values()]
     bar_colors = color if isinstance(color, list) else [color] * len(labels)
     fig = go.Figure(
@@ -240,11 +241,10 @@ def count_bar_chart(counts: pd.Series, color: str, height: int = 300, top_n: int
     """Plot the top ``top_n`` value counts horizontally, largest first, without truncating axis text."""
     top_counts = counts.head(top_n).iloc[::-1]
     full_labels = top_counts.index.astype(str).tolist()
-    short_labels = [shorten_label(label, 18) for label in full_labels]
     fig = go.Figure(
         go.Bar(
             x=top_counts.values,
-            y=short_labels,
+            y=full_labels,
             orientation="h",
             marker=dict(color=color, line=dict(width=0)),
             text=top_counts.values,
@@ -258,7 +258,8 @@ def count_bar_chart(counts: pd.Series, color: str, height: int = 300, top_n: int
         height=height,
         margin=dict(t=10, b=36, l=10, r=30),
         xaxis=dict(title=None, automargin=True),
-        yaxis=dict(title=None, automargin=True),
+        yaxis=dict(title=None, automargin=True, tickmode="array", tickvals=full_labels,
+                   ticktext=[shorten_label(label, 18) for label in full_labels]),
         showlegend=False,
     )
     apply_chart_theme(fig)
@@ -383,59 +384,48 @@ def heatmap_color_values(
     return positions
 
 
-def render_sector_heatmap(
-    sector_df: pd.DataFrame,
-    height: int = 430,
-    color_mode: str = "relative",
-) -> None:
-    """Render raw scores with either cross-sectional or absolute color scaling."""
-    sectors = sector_df["sector"].astype(str).tolist()
-    fig = make_subplots(
-        rows=1,
-        cols=len(METRIC_COLUMNS),
-        shared_yaxes=True,
-        horizontal_spacing=0.006,
+def _cell_ink(rgb: str) -> str:
+    """Pick black or white text by relative luminance, independent of the app theme."""
+    channels = [c / 255 for c in unlabel_rgb(rgb)]
+    linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    luminance = sum(c * weight for c, weight in zip(linear, (0.2126, 0.7152, 0.0722), strict=True))
+    return "#000" if luminance > 0.179 else "#fff"
+
+
+def heatmap_table(sectors: pd.DataFrame, mode: str) -> str:
+    """Semantic table with fixed-width cells so labels never collide on a phone."""
+    cells = []
+    for key in METRIC_COLUMNS:
+        scale = _HEATMAP_COLOR_SCALES[mode][key]
+        raw = pd.to_numeric(sectors[key], errors="coerce")
+        valid = raw.dropna()
+        positions = heatmap_color_values(valid, mode, sequential=scale in _SEQUENTIAL_SCALES)
+        colors = sample_colorscale(scale, (positions / 100).tolist()) if len(valid) else []
+        colored = iter(colors)
+        column = []
+        for value in raw:
+            if pd.isna(value):
+                column.append('<td>—</td>')
+            else:
+                rgb = next(colored)
+                column.append(f'<td style="background:{rgb};color:{_cell_ink(rgb)}">{value:.1f}</td>')
+        cells.append(column)
+
+    labels = "".join(f'<th scope="col">{METRIC_LABELS[key]}</th>' for key in METRIC_COLUMNS)
+    rows = []
+    for sector, values in zip(sectors["sector"], zip(*cells, strict=True), strict=True):
+        rows.append(f'<tr><th scope="row">{escape(str(sector))}</th>{"".join(values)}</tr>')
+    return (
+        '<div class="sector-matrix" role="region" aria-label="Sector heatmap" tabindex="0">'
+        '<table><thead><tr><th scope="col">Sector</th>' + labels + '</tr></thead>'
+        '<tbody>' + "".join(rows) + '</tbody></table></div>'
     )
-    for idx, column in enumerate(METRIC_COLUMNS, start=1):
-        raw_values = pd.to_numeric(sector_df[column], errors="coerce").fillna(0.0)
-        colorscale = _HEATMAP_COLOR_SCALES[color_mode][column]
-        color_values = heatmap_color_values(
-            raw_values, color_mode, sequential=colorscale in _SEQUENTIAL_SCALES
-        )
-        fig.add_trace(
-            go.Heatmap(
-                z=[[float(value)] for value in color_values],
-                x=[METRIC_LABELS[column]],
-                y=sectors,
-                zmin=0,
-                zmax=100,
-                colorscale=colorscale,
-                showscale=False,
-                text=[[f"{float(value):.1f}"] for value in raw_values],
-                texttemplate="%{text}",
-                textfont={"size": 11},
-                customdata=[[float(value)] for value in raw_values],
-                hovertemplate=f"%{{y}} \u00b7 {METRIC_LABELS[column]}: %{{customdata:.1f}}<extra></extra>",
-            ),
-            row=1,
-            col=idx,
-        )
-    fig.update_yaxes(autorange="reversed", automargin=True)
-    # Show the metric name below each column so the dimension is visible without hovering.
-    fig.update_xaxes(side="bottom", showticklabels=True, tickfont=dict(size=13), automargin=True)
-    fig.update_layout(height=height, margin=dict(l=10, r=10, t=10, b=34))
-    apply_chart_theme(fig)
-    st.plotly_chart(fig, width="stretch", theme=None)
-    if color_mode == "relative":
-        st.caption(
-            "Color legend: color shows each sector's relative position within that "
-            "dimension across covered sectors; cell numbers are raw scores. "
-            "Green = high optimism; red = high fear, uncertainty, disagreement, or risk "
-            "intensity; blue = high attention."
-        )
-    else:
-        st.caption(
-            "Color legend: both color and numbers are scaled on an absolute 0-100 basis. "
-            "Green = high optimism; red = high fear, uncertainty, disagreement, or risk "
-            "intensity; blue = high attention."
-        )
+
+
+def render_sector_heatmap(sector_df: pd.DataFrame, color_mode: str = "relative") -> None:
+    st.html(heatmap_table(sector_df, color_mode))
+    basis = "within each displayed column" if color_mode == "relative" else "on the 0–100 scale"
+    st.caption(
+        f"Color shows position {basis}. Numbers are raw scores. "
+        "High values: green for optimism, blue for attention, red for the other four metrics."
+    )

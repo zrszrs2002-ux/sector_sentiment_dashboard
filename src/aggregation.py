@@ -260,9 +260,10 @@ def _prepare_attention_history(
 def attention_history_day_counts(
     data_source: str | None = None,
     history: pd.DataFrame | None = None,
+    as_of: pd.Timestamp | None = None,
 ) -> dict[str, int]:
     prepared = _prepare_attention_history(
-        history if history is not None else _read_attention_history(data_source), data_source
+        history if history is not None else _read_attention_history(data_source), data_source, as_of
     )
     if prepared.empty:
         return {sector: 0 for sector in SECTORS}
