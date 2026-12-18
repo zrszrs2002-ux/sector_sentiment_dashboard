@@ -17,6 +17,7 @@ from src.data_loader import load_real_articles
 from src.model_replay import read_scores, replay, rescore
 from src.news_collector import collect_rss_news
 from src.reader import combined_labels, read_state
+from src.sentiment_model import scan_predictions
 
 STATUS = LAB_DIR / "last_scan.json"
 REPORT = LAB_DIR / "candidate.json"
@@ -50,13 +51,15 @@ def refit(frame):
 
 def scan(*, fetch=True, rebuild=False):
     LAB_DIR.mkdir(parents=True, exist_ok=True)
-    with FileLock(str(LAB_DIR / "scan.lock"), timeout=0):
+    with FileLock(str(LAB_DIR / "scan.lock"), timeout=0), scan_predictions(enabled=fetch and not rebuild):
         status = {"started": datetime.now(timezone.utc).isoformat(), "status": "failed"}
         try:
             if fetch:
                 result = collect_rss_news(generate_brief=False)
                 status.update({k: result[k] for k in ("successful_feed_count", "feed_count", "new_record_count")})
                 status["failed_sources"] = sorted({row["source"] for row in result["failures"]})
+                if "alerts" in result:
+                    status["alert_changes"] = len(result["alerts"]) if result["alerts"] is not None else None
                 if result["all_failed"]:
                     status["reason"] = "No usable RSS feeds"
                     return status

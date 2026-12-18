@@ -414,7 +414,7 @@ else:
                 try:
                     comparison = compare_rule_replay(
                         annotations, annotation_key, read_csv_file(manual_path),
-                        load_dashboard_history(REAL_DATA_LABEL),
+                        load_dashboard_history(REAL_DATA_LABEL, evaluation=True),
                     )
                 except (OSError, KeyError, ValueError) as exc:
                     st.info(f"Matched replay unavailable: {exc}")

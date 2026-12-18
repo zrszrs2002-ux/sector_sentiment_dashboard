@@ -81,7 +81,7 @@ def launch(*, open_browser: bool = True, stop: bool = False) -> None:
         if find_spec("streamlit") is None:
             raise RuntimeError("未安装 Streamlit。请先按 README 配置 Python 环境。")
         port = available_port()
-        print("正在启动板块情绪看板…", flush=True)
+        print("正在启动财经舆情监测看板…", flush=True)
         process = subprocess.Popen([
             sys.executable, "-m", "streamlit", "run", "app.py",
             f"--server.address={HOST}", f"--server.port={port}",

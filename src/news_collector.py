@@ -1,28 +1,23 @@
-"""RSS news-collection module.
-
-The first version reads only RSS titles, summaries, links, publication times,
-and sources. It does not scrape article pages, avoiding anti-bot, copyright,
-and login restrictions. Results accumulate in `data/raw_articles.csv`, then
-reuse the article-processing pipeline to generate
-`data/real_processed_articles.csv`.
-"""
+"""Shared public RSS capture; only full runs hand eligible reports to the financial pipeline."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import html
+import json
 import re
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from time import struct_time
-from time import perf_counter
+from time import perf_counter, sleep, struct_time, time
 from typing import Any
+from urllib.parse import urlsplit
 
+import pandas as pd
 from filelock import FileLock, Timeout
 
 try:
@@ -40,13 +35,20 @@ from src.article_pipeline import (
 from src.brief_generator import maybe_generate_daily_brief
 from src.config import (
     EXPECTED_ARTICLE_COLUMNS,
+    MONITOR_DB,
     RAW_ARTICLES_PATH,
     RAW_SQLITE_WARNING_MB,
     REAL_PROCESSED_ARTICLES_PATH,
     RSS_REQUEST_TIMEOUT_SECONDS,
+    RSS_WORKERS,
+    RSS_PER_HOST,
     RSS_USER_AGENT,
 )
 from src.mapping import load_company_mapping
+from src.finance_scope import relevant
+from src.priority_feeds import DISCLOSURES, LISTS, disclosure_entries, halt_entries, release_list
+from src import monitor_store as inbox
+from src.monitor_store import FeedResult
 from src.preprocessing import read_article_csv, repair_mojibake, write_article_csv
 from src.rss_sources import (
     RssSource,
@@ -66,6 +68,15 @@ class FeedConfig:
     ticker: str = ""
     company: str = ""
     sector: str = ""
+    channel: str = "media"
+    language: str = "en"
+    monitor_only: bool = False
+    etag: str = ""
+    modified: str = ""
+    adapter: str = "rss"
+    interval_seconds: int = 900
+    stale_hours: int = 72
+    publisher: str = ""
 
 
 def require_dependencies() -> None:
@@ -92,13 +103,19 @@ RSS_PUBLISHED_AT_ERROR = "published_at: missing/unparseable in RSS; fallback=col
 
 def parsed_time_to_utc(value: Any, collected_at: str) -> tuple[str, str]:
     """Convert RSS publication time to UTC ISO 8601; fall back to collection time and return an error on failure."""
-    if isinstance(value, struct_time):
-        parsed = datetime(*value[:6], tzinfo=UTC)
-        return parsed.isoformat(timespec="seconds"), ""
+    if isinstance(value, (struct_time, tuple)) and len(value) >= 6:
+        try:
+            parsed = datetime(*value[:6], tzinfo=UTC)
+            return parsed.isoformat(timespec="seconds"), ""
+        except (TypeError, ValueError, OverflowError):
+            return collected_at, RSS_PUBLISHED_AT_ERROR
 
     if value:
         try:
-            parsed = parsedate_to_datetime(str(value))
+            try:
+                parsed = parsedate_to_datetime(str(value))
+            except (TypeError, ValueError):
+                parsed = datetime.fromisoformat(str(value))
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=UTC)
             return parsed.astimezone(UTC).isoformat(timespec="seconds"), ""
@@ -153,6 +170,13 @@ def feed_config_from_source(
         ticker=ticker,
         company=company,
         sector=sector,
+        channel=source.channel,
+        language=source.language,
+        monitor_only=source.monitor_only,
+        adapter=source.adapter,
+        interval_seconds=source.interval_seconds,
+        stale_hours=source.stale_hours,
+        publisher=source.publisher,
     )
 
 
@@ -169,10 +193,19 @@ def entry_publisher(entry: Any, fallback: str) -> str:
 
 def entry_to_record(entry: Any, feed_config: FeedConfig, collected_at: str) -> dict[str, str]:
     title = strip_html(entry.get("title", ""))
-    summary = strip_html(entry.get("summary", "") or entry.get("description", ""))
+    summary_html = entry.get("summary", "") or entry.get("description", "")
+    # A Google News digest is a list of OTHER headlines, not this item's
+    # synopsis. Feeding it to the scorer or linker can join unrelated issuers.
+    summary = ("" if feed_config.source.startswith("Google News") and
+               len(re.findall(r"<li\b", summary_html, re.I)) > 1 else strip_html(summary_html))
     url = str(entry.get("link", "")).strip()
+    if feed_config.source == "BOJ Releases" and url.startswith("http://www.boj.or.jp/"):
+        url = "https://" + url.removeprefix("http://")
     published_value = entry.get("published_parsed") or entry.get("updated_parsed") or entry.get("published") or entry.get("updated")
     published_at, time_parse_error = parsed_time_to_utc(published_value, collected_at)
+    time_parse_error = time_parse_error or entry.get("precision", "")
+    if not time_parse_error and feed_config.adapter == "hkma" and "00:00:00" in str(entry.get("published")):
+        time_parse_error = "precision: date only"
 
     record = {
         "article_id": article_id_for(url, title),
@@ -188,8 +221,8 @@ def entry_to_record(entry: Any, feed_config: FeedConfig, collected_at: str) -> d
         "published_at": published_at,
         "collected_at": collected_at,
         "time_parse_error": time_parse_error,
-        "language": "en",
-        "tickers": feed_config.ticker,
+        "language": feed_config.language,
+        "tickers": entry.get("symbol", "") if feed_config.adapter in {"halt", *DISCLOSURES} else feed_config.ticker,
         "companies": feed_config.company,
         "sector": feed_config.sector,
         "topic": "",
@@ -218,29 +251,228 @@ def entry_to_record(entry: Any, feed_config: FeedConfig, collected_at: str) -> d
     return {column: record.get(column, "") for column in EXPECTED_ARTICLE_COLUMNS}
 
 
-def fetch_feed(feed_config: FeedConfig) -> tuple[list[dict[str, str]], str | None]:
-    """Fetch one feed; return an error instead of interrupting other sources on failure."""
-    require_dependencies()
-    try:
-        response = requests.get(
-            feed_config.url,
-            headers={"User-Agent": RSS_USER_AGENT, "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8"},
-            timeout=RSS_REQUEST_TIMEOUT_SECONDS,
-        )
-        response.raise_for_status()
-        parsed_feed = feedparser.parse(response.content)
-        if not parsed_feed.entries:
-            return [], "RSS request succeeded, but no news entries were parsed."
+def _retry_at(response) -> int:
+    value = response.headers.get("Retry-After", "")
+    now = int(time())
+    if value.isdecimal():
+        return now + int(value)
+    if value:
+        try:
+            return int(parsedate_to_datetime(value).timestamp())
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return now + 900
 
+
+def _disclosure_feed(config, headers, result):
+    """Read the official filing index only, never the linked PDF."""
+    headers["Accept"] = "application/json"
+    def read(params):
+        if params["pageNum"] != "1":
+            sleep(0.4)
+        with requests.post(config.url, headers=headers, data=params, timeout=8, stream=True,
+                           allow_redirects=False) as response:
+            result.status = response.status_code
+            if result.status in {429, 503}:
+                result.retry_at = _retry_at(response)
+            elif result.status == 403:
+                result.retry_at = int(time()) + 6*3600
+            if result.status != 200:
+                raise ValueError("disclosure page unavailable")
+            content = bytearray()
+            for chunk in response.iter_content(65536):
+                content.extend(chunk)
+                if len(content) > 2*1024*1024:
+                    raise ValueError("disclosure page too large")
+            return json.loads(content)
+    try:
+        rows, result.invalid, result.truncated, result.error = disclosure_entries(
+            config.adapter, datetime.now(UTC), config.max_entries, read)
+    except Exception as exc:
+        result.error = f"HTTP {result.status}" if result.status not in {0,200} else type(exc).__name__
+        return result
+    collected = utc_now_iso()
+    result.records = [entry_to_record(r,config,collected) for r in rows]
+    result.received = len(rows) + result.invalid
+    result.empty_market = not result.received and not result.truncated and not result.error
+    result.newest = max((r["published_at"] for r in result.records), default="")
+    result.oldest = min((r["published_at"] for r in result.records), default="")
+    return result
+
+
+def fetch_feed(feed_config: FeedConfig) -> FeedResult:
+    """Read public feed metadata only. An invalid entry must not discard its siblings."""
+    require_dependencies()
+    headers = {"User-Agent": RSS_USER_AGENT, "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8"}
+    if feed_config.etag:
+        headers["If-None-Match"] = feed_config.etag
+    if feed_config.modified:
+        headers["If-Modified-Since"] = feed_config.modified
+    result = FeedResult()
+    if feed_config.adapter in DISCLOSURES:
+        return _disclosure_feed(feed_config, headers, result)
+    try:
+        if feed_config.adapter in LISTS:
+            headers["Accept"] = "text/html"
+        timeout = 6 if feed_config.interval_seconds < 900 else RSS_REQUEST_TIMEOUT_SECONDS
+        with requests.get(feed_config.url, headers=headers, stream=True, timeout=timeout) as response:
+            result.status = response.status_code
+            if result.status == 304 and (feed_config.etag or feed_config.modified):
+                return result
+            if result.status != 200:
+                if result.status in {429, 503}:
+                    result.retry_at = _retry_at(response)
+                elif result.status == 403:
+                    result.retry_at = int(time()) + 6 * 3600
+                return FeedResult(status=0 if result.status == 304 else result.status,
+                                  error=f"HTTP {result.status}", retry_at=result.retry_at)
+            body = bytearray()
+            for chunk in response.iter_content(65536):
+                body.extend(chunk)
+                if len(body) > 6 * 1024 * 1024:
+                    return FeedResult(error="oversized feed")
+            result.etag = response.headers.get("ETag", "")
+            result.modified = response.headers.get("Last-Modified", "")
         collected_at = utc_now_iso()
-        records = [
-            entry_to_record(entry, feed_config, collected_at)
-            for entry in parsed_feed.entries[:feed_config.max_entries]
-            if strip_html(entry.get("title", "")) and str(entry.get("link", "")).strip()
-        ]
-        return records, None
-    except Exception as exc:  # noqa: BLE001 - the collection layer isolates failures by source
-        return [], str(exc)
+        if feed_config.adapter in LISTS:
+            entries, result.invalid = release_list(bytes(body), feed_config.url, feed_config.adapter,
+                                                   datetime.fromisoformat(collected_at))
+        else:
+            parsed = feedparser.parse(bytes(body))
+            entries = parsed.entries
+            if feed_config.adapter == "halt":
+                if not entries and parsed.version.startswith("rss") and not parsed.bozo:
+                    result.empty_market = True
+                entries, result.invalid = halt_entries(entries)
+        result.received = len(entries) + result.invalid
+        for pos, entry in enumerate(entries):
+            if len(result.records) >= feed_config.max_entries:
+                result.truncated = len(entries) - pos
+                break
+            try:
+                record = entry_to_record(entry, feed_config, collected_at)
+                url = urlsplit(record["url"])
+                if (not record["title"] or url.scheme not in {"http", "https"} or not url.hostname
+                        or url.username is not None or len(record["summary"]) > 120000):
+                    result.invalid += 1
+                    continue
+                if not record["time_parse_error"] or record["time_parse_error"].startswith("precision:"):
+                    stamp = record["published_at"]
+                    result.newest = max(result.newest, stamp)
+                    result.oldest = min(result.oldest or stamp, stamp)
+                if relevant(record):
+                    result.records.append(record)
+                else:
+                    result.filtered += 1
+            except (TypeError, ValueError, OverflowError, AttributeError):
+                result.invalid += 1
+        if not result.records and not result.filtered and not result.empty_market:
+            result.error = "no usable entries"
+        return result
+    except Exception as exc:  # A transport/parser failure belongs to this feed, not to the batch.
+        return FeedResult(error=type(exc).__name__)
+
+
+def monitor_path():
+    return RAW_ARTICLES_PATH.parent / MONITOR_DB.parent.name / MONITOR_DB.name
+
+
+def _fetch_wave(configs, states, fast):
+    hosts = defaultdict(list)
+    for pos, config in enumerate(configs):
+        hosts[urlsplit(config.url).hostname].append(pos)
+    results = [None] * len(configs)
+
+    def lane(positions):
+        for pos in positions:
+            config = configs[pos]
+            previous = states.get(inbox.feed_key(config), {})
+            if previous.get("retry_at", 0) > time():
+                results[pos] = FeedResult(error="cooldown", retry_at=previous["retry_at"])
+                continue
+            if fast:
+                config = replace(config, etag=previous.get("etag", ""), modified=previous.get("modified", ""))
+            before = perf_counter()
+            for _ in range(2):
+                try:
+                    response = fetch_feed(config)
+                except Exception as exc:
+                    response = FeedResult(error=type(exc).__name__)
+                if not isinstance(response, FeedResult):
+                    records, error = response
+                    response = FeedResult(records, error or "", received=len(records))
+                # Reconnect once; never weaken TLS, retry a refused request or ignore 429.
+                if config.adapter == "halt" or response.error not in {"SSLError", "ConnectionError", "ConnectTimeout"}:
+                    break
+            # Also enforce the boundary for adapters returning a batch directly.
+            eligible = [r for r in response.records if relevant(r)]
+            response.filtered += len(response.records) - len(eligible)
+            response.records = eligible
+            response.elapsed_ms = round(1000 * (perf_counter() - before))
+            results[pos] = response
+
+    lanes = []
+    for host, indices in hosts.items():
+        width = 1 if host == "www.cninfo.com.cn" else RSS_PER_HOST
+        lanes.extend(indices[offset::width] for offset in range(min(len(indices), width)))
+    with ThreadPoolExecutor(max_workers=RSS_WORKERS) as pool:
+        list(pool.map(lane, sorted(lanes, key=len, reverse=True)))
+    return results
+
+
+def poll_feeds(configs: list[FeedConfig], *, fast: bool, scheduled=False, priority_only=False):
+    """Commit priority evidence before starting slow ticker scans. One cursor per feed."""
+    path = monitor_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(path) + ".lock", timeout=0 if fast else 90):
+        states = inbox.initialize(path)
+        inbox.import_finance_history(path, configs)
+        from src.release_watch import hot_sources
+        hot = hot_sources(datetime.now(UTC))
+        def priority(c):
+            return c.interval_seconds <= 180 or c.source in hot
+        requested = [c for c in configs if priority(c)] if priority_only else configs
+        due = inbox.select_due(path, requested, states, time(), scheduled)
+        responses = {}
+        added, changes = 0, []
+        first_poll = None
+        waves = [("priority", [c for c in due if priority(c)]),
+                 ("fast" if fast else "full", [c for c in due if not priority(c)])]
+        for mode, wave in waves:
+            if not wave:
+                continue
+            started = perf_counter()
+            results = _fetch_wave(wave, states, fast)
+            responses.update((inbox.feed_key(c), r) for c, r in zip(wave, results, strict=True))
+            added += inbox.record_poll(path, wave, results, states, mode, perf_counter() - started, first_poll=first_poll)
+            poll = inbox.latest_poll(path)
+            first_poll = first_poll or poll["id"]
+            if any(result.ok for result in results):
+                try:
+                    alerts = inbox.track_alerts(path, pd.Timestamp(poll["finished"]))
+                except Exception as exc:
+                    # A durable capture is still eligible for the next reconciliation.
+                    print(f"Alert log incomplete: {type(exc).__name__}", file=sys.stderr)
+                    alerts = None
+                inbox.log_alert_check(path, poll["id"], alerts)
+                if alerts is None:
+                    changes = None
+                elif changes is not None:
+                    changes.extend(alerts)
+        ordered = due if fast else configs
+        return [responses.get(inbox.feed_key(c), FeedResult(error="minimum interval")) for c in ordered], added, changes
+
+
+def fast_scan(*, scheduled=False, priority_only=False) -> dict:
+    """Capture headlines immediately. No models, article scraping, briefs or CSV writes."""
+    started = perf_counter()
+    configs = build_feed_configs()
+    results, added, alerts = poll_feeds(configs, fast=True, scheduled=scheduled, priority_only=priority_only)
+    return {"feeds": len(results), "ok": sum(r.ok for r in results),
+            "unchanged": sum(r.status == 304 for r in results),
+            "filtered": sum(r.filtered for r in results),
+            "received": sum(r.received for r in results), "kept": sum(len(r.records) for r in results),
+            "new_observations": added, "alerts": alerts, "elapsed": round(perf_counter() - started, 2)}
 
 
 def raw_record_key(record: dict[str, str]) -> tuple[str, str]:
@@ -367,37 +599,42 @@ def _collect_rss_news(process: bool, *, generate_brief: bool) -> dict[str, Any]:
     collection_started = perf_counter()
     require_dependencies()
     feed_configs = build_feed_configs()
-    fetched_records: list[dict[str, str]] = []
+    fetched_count = 0
+    financial_feeds = 0
     failures: list[dict[str, str]] = []
     successful_feed_count = 0
     source_stats: dict[str, dict[str, Any]] = {}
 
-    # Bounded parallel network I/O; map preserves configured order for merges.
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        responses = list(pool.map(fetch_feed, feed_configs))
-    for feed_config, (records, error) in zip(feed_configs, responses, strict=True):
+    responses, added, alerts = poll_feeds(feed_configs, fast=False)
+    for feed_config, response in zip(feed_configs, responses, strict=True):
+        records, error = response
         stats = source_stats.setdefault(
             feed_config.source,
             {"source": feed_config.source, "feed_attempts": 0, "successful_feeds": 0, "fetched_count": 0},
         )
         stats["feed_attempts"] += 1
-        if not records and not error:
+        if not response.ok and not error:
             error = "No usable articles."
         if error:
             failures.append({"source": feed_config.source, "url": feed_config.url, "error": error})
-        if records:
+        if response.ok:
             successful_feed_count += 1
             stats["successful_feeds"] += 1
+        if records:
             stats["fetched_count"] += len(records)
-            fetched_records.extend(records)
+            fetched_count += len(records)
+            financial_feeds += int(not feed_config.monitor_only)
 
     feed_elapsed_seconds = perf_counter() - collection_started
 
-    all_failed = successful_feed_count == 0
+    # A healthy feed with no relevant articles is not an English model input.
+    all_failed = financial_feeds == 0
+    watermark, fetched_records = inbox.pending_records(monitor_path()) if not all_failed else (0, [])
     existing_records = read_existing_raw_records() if not all_failed else []
     merged_records, new_record_count, merged_context_count, new_records = merge_raw_records(existing_records, fetched_records)
     if new_record_count or merged_context_count:
         write_article_csv(RAW_ARTICLES_PATH, merged_records)
+    inbox.delivered(monitor_path(), watermark)
 
     processed_count = 0
     incremental_new_count = 0
@@ -415,15 +652,20 @@ def _collect_rss_news(process: bool, *, generate_brief: bool) -> dict[str, Any]:
     processed_records_for_stats: list[dict[str, str]] = []
     if process and not all_failed and merged_records:
         process_result = process_articles_incremental(
-            RAW_ARTICLES_PATH, REAL_PROCESSED_ARTICLES_PATH, new_records, persist=False
+            RAW_ARTICLES_PATH, REAL_PROCESSED_ARTICLES_PATH, new_records, persist=False, raw_records=merged_records
         )
         from src.fulltext_fetcher import fetch_and_rescore_fulltext, sync_fulltext_to_raw
 
-        fulltext_result_with_records = fetch_and_rescore_fulltext(process_result["records"])
-        final_records = fulltext_result_with_records.pop("records")
+        # A legacy article remains in the archive, but a new scan must not
+        # retrieve non-financial pages or let them consume the full-text quota.
+        archive = process_result["records"]
+        financial = [r for r in archive if relevant(r)]
+        fulltext_result_with_records = fetch_and_rescore_fulltext(financial)
+        rescored = {r["article_id"]: r for r in fulltext_result_with_records.pop("records")}
+        final_records = [rescored.get(r["article_id"], r) for r in archive]
         fulltext_result = fulltext_result_with_records
         if fulltext_result["rescored_count"]:
-            sync_fulltext_to_raw(merged_records, final_records)
+            sync_fulltext_to_raw(merged_records, list(rescored.values()))
             write_article_csv(RAW_ARTICLES_PATH, merged_records)
         # Publish only the final version, never an intermediate summary-only snapshot.
         write_pipeline_outputs(
@@ -431,7 +673,7 @@ def _collect_rss_news(process: bool, *, generate_brief: bool) -> dict[str, Any]:
             data_source_for_output_path(REAL_PROCESSED_ARTICLES_PATH),
         )
         processed_count = len(final_records)
-        processed_records_for_stats = final_records
+        processed_records_for_stats = list(rescored.values())
         incremental_new_count = int(process_result["new_count"])
         reused_count = int(process_result["reused_count"])
         if generate_brief:
@@ -458,7 +700,11 @@ def _collect_rss_news(process: bool, *, generate_brief: bool) -> dict[str, Any]:
         "feed_count": len(feed_configs),
         "successful_feed_count": successful_feed_count,
         "failed_feed_count": len(failures),
-        "fetched_count": len(fetched_records),
+        "fetched_count": fetched_count,
+        "filtered_count": sum(response.filtered for response in responses),
+        "new_observations": added,
+        "alerts": alerts,
+        "queued_count": len(fetched_records),
         "new_record_count": new_record_count,
         "merged_context_count": merged_context_count,
         "raw_total_count": len(merged_records),
@@ -474,7 +720,7 @@ def _collect_rss_news(process: bool, *, generate_brief: bool) -> dict[str, Any]:
         "publisher_top15": publisher_counts.most_common(15),
         "feed_elapsed_seconds": round(feed_elapsed_seconds, 3),
         "total_elapsed_seconds": round(perf_counter() - collection_started, 3),
-        "message": "No feed returned usable news. Previous data, snapshots and brief were preserved." if all_failed else "",
+        "message": "No scoring feed returned usable news. Previous data, snapshots and brief were preserved." if all_failed else "",
     }
 
 

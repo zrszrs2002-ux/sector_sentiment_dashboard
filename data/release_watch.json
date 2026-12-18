@@ -1,0 +1,173 @@
+[
+  {
+    "label": "美国非农就业",
+    "source": "US Employment",
+    "pattern": "employment situation|nonfarm payroll|payroll employment",
+    "zone": "America/New_York",
+    "clock": "08:30",
+    "dates": [
+      "2026-12-04",
+      "2027-01-08",
+      "2027-02-05",
+      "2027-03-05",
+      "2027-04-02",
+      "2027-05-07",
+      "2027-06-04",
+      "2027-07-02",
+      "2027-08-06",
+      "2027-09-03",
+      "2027-10-08",
+      "2027-11-05",
+      "2027-12-03"
+    ],
+    "url": "https://www.bls.gov/schedule/news_release/empsit.htm"
+  },
+  {
+    "label": "美国 CPI",
+    "source": "US CPI",
+    "pattern": "cpi|consumer price index",
+    "zone": "America/New_York",
+    "clock": "08:30",
+    "dates": [
+      "2026-12-10",
+      "2027-01-13",
+      "2027-02-11",
+      "2027-03-10",
+      "2027-04-13",
+      "2027-05-12",
+      "2027-06-10",
+      "2027-07-14",
+      "2027-08-11",
+      "2027-09-14",
+      "2027-10-14",
+      "2027-11-10",
+      "2027-12-10"
+    ],
+    "url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+  },
+  {
+    "label": "美国 PPI",
+    "source": "US PPI",
+    "pattern": "ppi|producer price index",
+    "zone": "America/New_York",
+    "clock": "08:30",
+    "dates": [
+      "2026-12-15",
+      "2027-01-14",
+      "2027-02-12",
+      "2027-03-12",
+      "2027-04-14",
+      "2027-05-13",
+      "2027-06-11",
+      "2027-07-15",
+      "2027-08-10",
+      "2027-09-10",
+      "2027-10-15",
+      "2027-11-12",
+      "2027-12-15"
+    ],
+    "url": "https://www.bls.gov/schedule/news_release/ppi.htm"
+  },
+  {
+    "label": "美联储议息声明",
+    "source": "Fed Monetary Policy",
+    "alternates": [
+      "Fed Releases"
+    ],
+    "pattern": "issues FOMC statement",
+    "zone": "America/New_York",
+    "clock": "14:00",
+    "dates": [
+      "2026-12-09",
+      "2027-01-27",
+      "2027-03-17",
+      "2027-04-28",
+      "2027-06-09",
+      "2027-07-28",
+      "2027-09-15",
+      "2027-10-27",
+      "2027-12-08"
+    ],
+    "url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20250905a.htm"
+  },
+  {
+    "label": "欧洲央行议息决议",
+    "source": "ECB News",
+    "pattern": "^monetary policy decisions?$",
+    "zone": "Europe/Berlin",
+    "clock": "14:15",
+    "dates": [
+      "2026-12-17",
+      "2027-02-04",
+      "2027-03-18",
+      "2027-04-29",
+      "2027-06-10",
+      "2027-07-22",
+      "2027-09-09",
+      "2027-10-28",
+      "2027-12-16"
+    ],
+    "url": "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"
+  },
+  {
+    "label": "日本央行议息结果",
+    "source": "BOJ Releases",
+    "pattern": "^(?:change in the guideline for money market operations|statement on monetary policy|monetary policy statement)",
+    "zone": "Asia/Tokyo",
+    "clock": null,
+    "dates": [
+      "2026-12-18",
+      "2027-01-22",
+      "2027-03-18",
+      "2027-04-28",
+      "2027-06-11",
+      "2027-07-22",
+      "2027-09-22",
+      "2027-10-29",
+      "2027-12-17"
+    ],
+    "url": "https://www.boj.or.jp/en/mopo/mpmsche_minu/m_ref/mref260731a.pdf"
+  },
+  {
+    "label": "中国 CPI",
+    "source": "国家统计局数据发布",
+    "pattern": "居民消费价格",
+    "zone": "Asia/Shanghai",
+    "clock": "09:30",
+    "dates": [
+      "2026-12-09"
+    ],
+    "url": "https://www.stats.gov.cn/xw/tjxw/tzgg/202512/t20251224_1962137.html"
+  },
+  {
+    "label": "中国 PPI",
+    "source": "国家统计局数据发布",
+    "pattern": "工业生产者出厂价格",
+    "zone": "Asia/Shanghai",
+    "clock": "09:30",
+    "dates": [
+      "2026-12-09"
+    ],
+    "url": "https://www.stats.gov.cn/xw/tjxw/tzgg/202512/t20251224_1962137.html"
+  },
+  {
+    "label": "中国国民经济运行",
+    "source": "国家统计局数据发布",
+    "pattern": "经济运行总体|国民经济运行",
+    "zone": "Asia/Shanghai",
+    "clock": "10:00",
+    "dates": [
+      "2026-12-15"
+    ],
+    "url": "https://www.stats.gov.cn/xw/tjxw/tzgg/202512/t20251224_1962137.html"
+  },
+  {
+    "label": "中国 PMI",
+    "source": "国家统计局数据发布",
+    "pattern": "采购经理指数运行情况",
+    "zone": "Asia/Shanghai",
+    "clock": "09:30",
+    "dates": ["2026-12-31"],
+    "url": "https://www.stats.gov.cn/xw/tjxw/tzgg/202512/t20251224_1962137.html"
+  }
+]

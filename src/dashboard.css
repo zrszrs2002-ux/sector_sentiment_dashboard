@@ -19,10 +19,10 @@
     font-weight: 600;
     font-size: 1.65rem;
 }
-.st-key-coverage, .st-key-readings, .st-key-charts {
+.st-key-coverage, .st-key-readings, .st-key-charts, .st-key-monitor_metrics {
     container-type: inline-size;
 }
-:is(.st-key-coverage, .st-key-readings) [data-testid="stHorizontalBlock"] {
+:is(.st-key-coverage, .st-key-readings, .st-key-monitor_metrics) [data-testid="stHorizontalBlock"] {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 0.7rem;
@@ -30,7 +30,7 @@
 .st-key-readings [data-testid="stHorizontalBlock"] {
     grid-template-columns: repeat(6, minmax(0, 1fr));
 }
-:is(.st-key-coverage, .st-key-readings) [data-testid="stColumn"] {
+:is(.st-key-coverage, .st-key-readings, .st-key-monitor_metrics) [data-testid="stColumn"] {
     width: 100%;
     min-width: 0;
 }
@@ -49,7 +49,7 @@
     }
 }
 @container (max-width: 38rem) {
-    .st-key-coverage [data-testid="stHorizontalBlock"] {
+    :is(.st-key-coverage, .st-key-monitor_metrics) [data-testid="stHorizontalBlock"] {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
@@ -88,6 +88,28 @@
 .desk-kicker {
     font-size: .79rem; font-weight: 600; line-height: 1.65;
     letter-spacing: .045em; color: #269f90;
+}
+.case-meta {
+    font-size: .8rem;
+    font-variant-numeric: tabular-nums;
+    color: color-mix(in srgb, var(--st-text-color) 80%, transparent);
+}
+.case-meta b { padding: .22em .5em; border-radius: .35em; }
+.level-P1 { background: #b33243; color: white; }
+.level-P2 { background: #f8deae; color: #733900; }
+.level-P3 { background: #c5ebe6; color: #09554b; }
+.case-title { font-weight: 650; font-size: 1.02rem; line-height: 1.45; overflow-wrap: anywhere; }
+[class*="st-key-case_"] [data-testid="stText"] { overflow-wrap: anywhere; }
+.st-key-monitor_view [role="radiogroup"] { gap: .25rem .85rem; }
+.st-key-monitor_view label:has(input:checked) p { font-weight: 650; }
+.st-key-monitor_page { max-width: 13rem; }
+[class*="st-key-case_"] [data-testid="stVerticalBlock"] { gap: .55rem; }
+.st-key-monitor_metrics [data-testid="stMetric"] {
+    padding-left: .85rem;
+    border-left: 3px solid #269f90;
+}
+.st-key-monitor_metrics [data-testid="stColumn"]:nth-child(3) [data-testid="stMetric"] {
+    border-color: #d46563;
 }
 .st-key-desk {
     container-type: inline-size;

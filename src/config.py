@@ -29,6 +29,7 @@ def get_hf_token() -> str:
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data"
 LAB_DIR = DATA_DIR / "model_lab"
+MONITOR_DB = DATA_DIR / "monitor" / "finance.sqlite"
 DICTIONARY_DIR = DATA_DIR / "dictionaries"
 RSS_SOURCES_PATH = DATA_DIR / "rss_sources.json"
 DEMO_PROCESSED_ARTICLES_PATH = DATA_DIR / "processed_articles.csv"
@@ -73,6 +74,8 @@ RSS_USER_AGENT = (
     "(practical research tool; contact: local-user; RSS title-summary-url only)"
 )
 RSS_REQUEST_TIMEOUT_SECONDS = 12
+RSS_WORKERS = min(24, _env_int("RSS_WORKERS", 12))
+RSS_PER_HOST = min(4, _env_int("RSS_PER_HOST", 3))
 FULLTEXT_MAX_PER_RUN = 30
 FULLTEXT_DRIVER_CANDIDATE_COUNT = 10
 FULLTEXT_REQUEST_TIMEOUT_SECONDS = 10

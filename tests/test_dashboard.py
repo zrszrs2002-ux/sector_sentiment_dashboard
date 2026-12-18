@@ -15,6 +15,8 @@ from src.daily_snapshots import articles_to_dataframe
 
 class DashboardTests(unittest.TestCase):
     def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("src.monitor_ui.MONITOR_DB", Path(folder) / "unpopulated.sqlite"))
         self.frame = articles_to_dataframe([{
             "article_id": "old", "event_id": "old", "source": "wire", "publisher": "wire",
             "title": "Archive item", "published_at": "2020-01-01T12:00:00Z",

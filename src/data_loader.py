@@ -5,6 +5,7 @@ import pandas as pd
 from pandas.errors import EmptyDataError, ParserError
 
 from src.article_rules import refresh_rules
+from src.finance_scope import financial_frame
 from src.config import (
     DATA_DIR,
     DEMO_PROCESSED_ARTICLES_PATH,
@@ -183,7 +184,7 @@ def load_articles(
 ) -> pd.DataFrame:
     """Shared page loader: select demo or real-news data from the sidebar mode."""
     if source_mode == REAL_DATA_LABEL:
-        return load_real_articles(load_all_history=load_all_history)
+        return financial_frame(load_real_articles(load_all_history=load_all_history))
 
     if prefer_processed and DEMO_PROCESSED_ARTICLES_PATH.exists() and DEMO_PROCESSED_ARTICLES_PATH.stat().st_size > 0:
         processed_df = load_processed_articles(load_all_history=load_all_history)
