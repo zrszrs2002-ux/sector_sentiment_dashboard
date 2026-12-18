@@ -10,8 +10,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from src import monitor_store, release_watch, ui_helpers
-from src.news_collector import build_feed_configs
+from src import macro_data, monitor_store, release_watch, ui_helpers
+from src.news_collector import build_feed_configs, fast_scan
 from src.config import MONITOR_DB
 from src.data_loader import REAL_DATA_LABEL, DEMO_DATA_LABEL, collection_cutoffs, replay_time
 from src.monitor import (DIMS, combine, dossier, matches, propagation, related, shifts, situations, thread_reports)
@@ -86,7 +86,8 @@ def _inputs():
         try:
             routes = monitor_store.coverage(MONITOR_DB, end, build_feed_configs())
             slots = release_watch.schedule()
-            tracked = {source for slot in slots for source in slot["sources"]}
+            tracked = ({source for slot in slots for source in slot["sources"]}
+                       | set(macro_data.PROVIDERS) | macro_data.RAPID_MEDIA)
             documents = items[items.source.isin(tracked)].to_dict("records") if not items.empty else []
             calendar = release_watch.reconcile(slots, documents, monitor_store.alert_history(MONITOR_DB, end, 720), end)
         except (sqlite3.Error, OSError, ValueError, KeyError):
@@ -94,7 +95,7 @@ def _inputs():
     return source, end, merged, poll, health, routes, calendar
 
 
-def _quality(frame, health, poll, end):
+def _quality(frame, health, poll, end, history):
     st.subheader("采集质量", anchor=False)
     if not frame.empty:
         lag = (frame.collected_at - frame.published_at).dt.total_seconds() / 60
@@ -106,12 +107,31 @@ def _quality(frame, health, poll, end):
         c.metric("异常时间", f"{(~valid).sum():,}")
         d.metric("已有情绪评分", f"{frame.scored.mean():.0%}")
         st.caption("当前发布窗口 · 首见延迟 = 采集时间 − 发布时间。剔除负值与回退时间；首次接入的历史报道会拉长延迟。")
+    if not history.empty:
+        fresh = history[history.collected_at.gt(end-pd.Timedelta(hours=1))
+                        & history.time_parse_error.eq("") & history.collected_at.ge(history.published_at)
+                        & ~history.article_id.str.contains("-rev-", regex=False)]
+        if not fresh.empty:
+            delays = (fresh.collected_at-fresh.published_at).dt.total_seconds()/60
+            st.markdown("#### 近 60 分钟首次采到的报道")
+            a,b,c,d = st.columns(4)
+            a.metric("有效样本", len(delays))
+            b.metric("10 分钟内采到", f"{delays.le(10).mean():.0%}")
+            c.metric("P50", f"{delays.median():,.1f} 分")
+            d.metric("P95", f"{delays.quantile(.95):,.1f} 分")
+            st.caption("按采到时间而非发布时间分组，含晚到和历史补录。仅精确时间样本，不计日程推算、摘要更正或缺少时刻的条目。")
+            with st.expander("按入口定位慢源"):
+                breakdown = delays.groupby(fresh.source).agg(
+                    样本数="size", 中位分钟="median", P95分钟=lambda x:x.quantile(.95),
+                    十分钟内=lambda x:x.le(10).sum()).sort_values("样本数",ascending=False)
+                st.dataframe(breakdown.rename_axis("入口").reset_index().round(1),hide_index=True,width="stretch")
     if health.empty:
         st.info("这个时点没有逐路采集记录。下次快采或完整扫描后可看失败、限流和截断。")
         return
     st.markdown(f"#### 最近一轮　{local_time(poll['finished'])} 北京时间")
     ok = int(health.ok.sum())
-    mode = {"priority": "重点巡检", "fast": "快采", "full": "完整采集"}.get(poll["mode"], "采集")
+    mode = {"priority": "重点巡检", "fast": "快采", "full": "完整采集",
+            "flash": "发布窗口快线", "macro": "宏观数据核验"}.get(poll["mode"], "采集")
     st.write(f"{mode} · 联网 {poll['elapsed']:.1f} 秒 · "
              f"可用 {ok}/{len(health)} 路（含 {health.status.eq(304).sum()} 路未变） · "
              f"收到 {health.received.sum():,} 条，范围外 {health.filtered.sum():,} 条，"
@@ -138,7 +158,7 @@ def _quality(frame, health, poll, end):
 def _alerts(end, hours):
     st.subheader("预警记录", anchor=False)
     st.caption("按发现时刻筛选。重大单源首报先列 P2 待核，机构原件或多源支持可上调。"
-               "已发布超过 24 小时的遗漏单列补报，回查 14 天。历史存档评分不参与快采预警。")
+               "超过 24 小时单列补报。一般报道回查 14 天，美国非农、CPI 和 PPI 回查 30 天。")
     try:
         entries = monitor_store.alert_history(MONITOR_DB, end, hours)
     except (sqlite3.Error, OSError):
@@ -149,12 +169,14 @@ def _alerts(end, hours):
         return
     a, b, c, d = st.columns(4)
     a.metric("首次预警 / 待核", sum(r["change"] in {"首次预警", "首报待核"} for r in entries))
-    b.metric("进展 / 升级", sum(r["change"] in {"后续报道", "预警升级"} for r in entries))
+    b.metric("进展 / 升级", sum(r["change"] in {"后续报道", "预警升级", "原件补齐", "序列更新待核"} for r in entries))
     c.metric("更正 / 复牌", sum(r["change"] in {"更正待核", "复牌安排"} for r in entries))
     d.metric("迟到补报", sum(r["change"] == "迟到补报" for r in entries))
-    mode = st.radio("预警范围", ["全部", "优先核查", "首报待核", "预警升级", "更正及复牌", "迟到补报"],
+    mode = st.radio("预警范围", ["全部", "优先核查", "首报待核", "预警升级", "美国宏观", "更正及复牌", "迟到补报"],
                     horizontal=True, key="alert_filter")
     def include(row):
+        if mode == "美国宏观":
+            return row["thread"].startswith("release:US ")
         if mode == "优先核查":
             return row["priority"] == "P1" and row["change"] != "迟到补报"
         if mode == "更正及复牌":
@@ -179,7 +201,77 @@ def _alerts(end, hours):
                        "alerts.json", mime="application/json", on_click="ignore")
 
 
+def _us_statistics(calendar, end):
+    latest = {}
+    for slot in sorted(calendar, key=lambda s: s["expected"]):
+        if slot.get("period") and slot["expected"] <= end:
+            latest[slot["source"]] = slot
+    if not latest:
+        return
+    st.subheader("美国宏观 · 统计期核验", anchor=False)
+    if (not st.session_state.get("replay_as_of") and
+            st.session_state.get("monitor_snapshot","最新") == "最新"):
+        if st.button("只核验非农、CPI、PPI", key="verify_macro",
+                     help="只请求免费统计接口，不重抓全部订阅，不会绕过接口配额或冷却。"):
+            try:
+                with st.spinner("等待正在执行的采集，核对最新可见统计序列…"):
+                    result = fast_scan(macro_only=True)
+            except Exception as exc:
+                st.warning(f"核验未完成（{type(exc).__name__}），请检查是否正在采集。")
+            else:
+                if not result["feeds"]:
+                    st.info("统计通道正在等待下次允许请求的时间；以下保留上次结果。")
+                elif not result["ok"]:
+                    st.warning("本轮未取得有效统计值，保留历史核验结果。")
+                else:
+                    st.session_state["macro_receipt"] = f"本次接通 {result['ok']}/{result['feeds']} 路，新增 {result['new_observations']} 条通道记录。"
+                    st.rerun()
+        receipt = st.session_state.pop("macro_receipt", "")
+        if receipt:
+            st.info(receipt)
+    st.caption("月变动使用季调数据，同比使用未季调数据。BLS API 与圣路易斯联储 FRED 的统计源头均为 BLS，"
+               "双通道核对不等于两份独立调查，也不代表取到了新闻稿。")
+    for col, name in zip(st.columns(3), macro_data.INDICATORS, strict=True):
+        slot = latest.get(name)
+        if slot is None:
+            col.caption(name + " · 近 30 天无登记发布")
+            continue
+        with col.container(border=True):
+            st.markdown(f"**{slot['label']}**　{slot['period']}")
+            data = slot["values"]
+            if slot["state"] == "数值待核":
+                st.warning("两路数值不同，可能处于修订或更新时间差。")
+                for entry in data:
+                    st.text(f"{entry['series']}：{entry['previous']} → {entry['level']}")
+            elif data:
+                st.write(data[0]["value"])
+                if data[0]["supplement"]:
+                    st.caption(data[0]["supplement"])
+                st.caption("两路季调值一致" if len(data) == 2 else "单通道数据 · 等待复核")
+            else:
+                st.caption("尚无本期可计算序列")
+            label = "已收到新闻稿" if slot["original"] else "未自动收到新闻稿"
+            if slot.get("flash"):
+                st.caption(f"快讯先报 {local_time(slot['flash'])} · 不作官方证据")
+            st.caption(f"{label} · {slot['state']}" + (" · 迟到" if slot["late"] and slot["state"] != "迟报" else ""))
+            if slot["observed"]:
+                st.caption(f"计划 {local_time(slot['expected'])}　·　首次采到 {local_time(slot['observed'])}（北京）")
+            st.markdown(" · ".join([markdown_article_link("BLS 原文地址", slot["original_url"])] + [
+                markdown_article_link(m["series"], ("https://data.bls.gov/timeseries/" if m["provider"] == macro_data.BLS
+                                                   else "https://fred.stlouisfed.org/series/") + m["series"])
+                for m in data]))
+            with st.expander("核验依据"):
+                for m in data:
+                    checked = local_time(slot["series_times"][m["provider"]])
+                    st.text(f"{m['provider']} · {checked}\n{m['series']}：{m['previous']} → {m['level']}")
+                st.text("新闻稿首次采到：" + local_time(slot["primary_at"]))
+                st.text("预警首次记录：" + local_time(slot["detected"]))
+    st.caption("上方数值为当时已采到的序列快照，可能含后续修订，不保证是初值。原文地址按发布日生成，链接存在不代表抓取成功。")
+
+
 def _coverage(routes, calendar, end):
+    if calendar:
+        _us_statistics(calendar, end)
     st.subheader("重大财经发布核对", anchor=False)
     st.caption("对照已登记的官方日程，检查近 30 天与未来 35 天。新闻转述不能顶替指定机构的原件。"
                "已过计划时点 10 分钟仍未见原件则提示；只给日期的会议在当地日终判定。")
@@ -188,18 +280,25 @@ def _coverage(routes, calendar, end):
     elif not calendar:
         st.info("此时点没有登记日程，不代表没有事件。")
     else:
-        issues = [r for r in calendar if r["state"] in {"未见原件","已收未预警"}]
+        issues = [r for r in calendar if r["state"] in release_watch.GAPS]
         if issues:
             st.warning("需核对：" + "、".join(r["label"] for r in issues))
+        upcoming = [r for r in calendar if r["state"] == "待发布" and r["timed"]]
+        if upcoming:
+            next_time = min(r["expected"] for r in upcoming)
+            labels = "、".join(r["label"] for r in upcoming if r["expected"] == next_time)
+            st.info(f"下一组定时发布：{local_time(next_time)} 北京时间　·　{labels}")
         checks = pd.DataFrame([{
-            "发布项目": r["label"], "核对结果": r["state"],
+            "发布项目": r["label"], "核对结果": r["state"] + (" · 迟到" if r["late"] and r["state"] != "迟报" else ""),
             "日程": local_time(r["expected"]) if r["timed"] else r["date"]+" 当地",
             "首次采到": local_time(r["observed"]), "首次预警": local_time(r["detected"]),
-            "指定渠道": r["source"], "依据": ui_helpers.article_url(r["link"]),
+            "原件": "已见" if r["original"] else "—",
+            "指定渠道": r["source"], "数据备源": " / ".join(r["channels"]) or "—",
+            "依据": ui_helpers.article_url(r["link"]),
         } for r in calendar])
         st.dataframe(checks, hide_index=True, width="stretch",
                      column_config={"依据": st.column_config.LinkColumn("原件 / 日程", display_text="查阅")})
-        st.caption("时间为北京。日程可能修订；未见原件也可能是部署较晚、上游拒绝、改期或标题未匹配，"
+        st.caption("时间为北京。权威数据补位表示统计序列与目标月份匹配，原件缺失仍保留。日程可能修订；未见原件也可能是部署较晚、上游拒绝、改期或标题未匹配，"
                    "不是全市场事件漏报率。迟报按计划与入预警时间比较。")
         expired = {s["sources"][0] for s in release_watch.schedule()} - {
             s["sources"][0] for s in release_watch.schedule() if s["deadline"] >= end}
@@ -311,6 +410,8 @@ def _changes(groups, end, hours):
 
 def _published_label(row):
     value = local_time(row["published_at"])
+    if row["time_parse_error"] == "precision: scheduled release":
+        return value + " 计划发布（非渠道更新时间）"
     if row["time_parse_error"] == "precision: date only":
         return value[:5] + " 发布（仅日期）"
     if row["time_parse_error"]:
@@ -474,11 +575,13 @@ def render():
         if poll.get("alerts") == "failed":
             st.error("本轮预警写入未完成，采集记录已保留。下一次有效扫描将重查。")
         if not routes.empty:
-            gaps = sum(1 for r in calendar or [] if r["state"] in {"未见原件", "已收未预警"})
+            gaps = sum(1 for r in calendar or [] if r["state"] in release_watch.GAPS)
+            backups = sum(1 for r in calendar or [] if r["state"] == "权威数据补位")
             overdue = int((routes.cadence.le(180) & routes.overdue).sum())
             stale = int(routes.state.eq("内容滞后").sum())
-            if gaps or overdue or stale:
-                st.caption(f"待核对日程 {gaps} 项　·　重点巡检超期 {overdue} 路　·　内容滞后 {stale} 路　→　覆盖核对")
+            if gaps or overdue or stale or backups:
+                st.caption(f"待核对 {gaps} 项　·　权威数据补位 {backups} 项　·　重点巡检超期 {overdue} 路"
+                           f"　·　内容滞后 {stale} 路　→　覆盖核对")
     elif source == REAL_DATA_LABEL:
         st.caption("未记录本时点的逐路状态。可使用「快速采集」建立来源基线。")
     views = ["事件队列", "传播分析", "维度异动", "采集质量"]
@@ -495,7 +598,7 @@ def render():
         return
     frame = merged[merged.published_at.gt(end - pd.Timedelta(hours=hours))] if not merged.empty else merged
     if view == "采集质量":
-        _quality(frame, health, poll, end)
+        _quality(frame, health, poll, end, merged)
         return
     if frame.empty:
         st.info("当前发布窗口没有可见报道。可延长窗口、切换历史时点或查看采集质量。无数据不代表没有风险。")
@@ -514,7 +617,7 @@ def render():
         st.write("仅监测金融市场、宏观政策、公司经营与投融资。一般社会、科技或产品新闻须有明确财经影响才纳入。")
         st.write("P1：央行决议、关键数据、交易中断等重大财经线索来自机构原件或有多源支持，且未见否认。"
                  "P2：重大单源首报、待核说法、多源争议或扩散。P3：一般观察及已列复牌安排。"
-                 "预警日志会另查 14 天内的迟到原件。分级只决定核查顺序。")
+                 "预警日志另查 14 天内的迟到原件，三项美国宏观数据回查 30 天。分级只决定核查顺序。")
         st.write("按发布时间统计，剔除截止后才采到的报道。档案另列窗口前背景，出现新报道会重新待核。"
                  "差异来源要求不同发布方、标题和链接，不代表独立信源或事实已核实。"
                  "无署名聚合订阅不作为独立证据。财经规则支持中英文；未评分不等于中性。"

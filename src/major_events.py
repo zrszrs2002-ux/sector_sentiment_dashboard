@@ -17,10 +17,13 @@ _RELEASES = {
         r"贷款市场报价利率.{0,8}(?:公告|下调|上调|不变)|LPR.{0,8}(?:下调|上调|维持不变)"
     ),
     "关键经济数据": (
+        r"(?:美国|美國).{0,15}(?:非农|非農|CPI|PPI|失业率|失業率).{0,35}(?:万人|萬人|[%％]|就业人数|就業人數)|"
+        r"\b(?:non[- ]?farm payrolls?|US (?:CPI|PPI|NFP))\b.{0,55}(?:[+−-]?\d[\d,.]*\s*(?:K\b|%|thousand)|unchanged)|"
         r"\b(?:CPI for all items|PPI for final demand|total nonfarm payroll employment)\b|"
         r"\b(?:nonfarm payrolls?|consumer price index|CPI|PPI|GDP|payrolls|unemployment rate|inflation|retail sales|PMI)\b"
         r".{0,50}(?:\d[.,\d]*\s*%|\d[\d,]*k\b|\d{1,3},\d{3})|"
-        r"^(?:gross domestic product|personal income and outlays|U\.S\. international transactions|the employment situation)\b|"
+        r"^(?:gross domestic product|personal income and outlays|U\.S\. international transactions|"
+        r"U\.S\. international trade in goods|the employment situation)\b|^GDP,? \((?:advance|second|third) estimate\)|"
         r"^\d+(?:年\d+)?月份?(?:国民)?经济运行|"
         r"(?:居民消费价格|工业生产者出厂价格|国内生产总值|社融|社会融资规模|金融统计数据|采购经理指数|非农就业|中国.{0,5}PMI)"
         r".{0,26}(?:同比|环比|增长|下降|报告|统计|运行情况|增加|公布|[0-9]+[.0-9]*%)"

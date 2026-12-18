@@ -21,7 +21,8 @@ from src.rss_sources import split_multi_value
 
 
 TEXT = ("article_id", "event_id", "title", "summary", "url", "source", "publisher", "language",
-        "sector", "risk_category", "topic", "sentiment_engine", "tickers", "time_parse_error", "channel")
+        "sector", "risk_category", "topic", "sentiment_engine", "tickers", "time_parse_error", "channel",
+        "macro_key", "macro_pair")
 COLUMNS = [*TEXT, "published_at", "collected_at", "risk_intensity", "sentiment_score"]
 DIMS = {"actions": "议题", "actors": "主体", "places": "地区提及", "sectors": "板块",
         "channels": "渠道", "families": "发布方", "languages": "语种", "risks": "风险标签"}
@@ -49,6 +50,12 @@ def combine(archive, observations, end):
     for field in TEXT:
         data[field] = data[field].fillna("").astype(str).str.strip()
     data = data[data.article_id.ne("") & data.title.ne("")].copy()
+    data["macro_dispute"] = False
+    facts = data[data.macro_pair.ne("")].sort_values("collected_at", kind="stable")
+    if not facts.empty:
+        current = facts.drop_duplicates(["macro_key", "source"], keep="last")
+        sizes = current.groupby("macro_key").macro_pair.nunique()
+        data["macro_dispute"] = data.macro_key.isin(sizes[sizes.gt(1)].index)
     # Prefer the scored version, but retain all feed labels and earliest actual observation.
     # Some legacy exports reuse IDs across headline edits. Preserve the
     # versions without copying labels or scores between different inputs.
@@ -96,6 +103,14 @@ def _report(item):
         if material_phase(summary, "") == "否认/更正":
             phase = "否认/更正"
     families, channels = attribution(item["source"], item["publisher"], item["channel"])
+    if item["macro_key"]:
+        major = "关键经济数据"
+        hits = {**hits, major: item["macro_key"]}
+        if "official" in channels:
+            families = ("bls",)
+            phase = "官方序列" if item["time_parse_error"] == "precision: scheduled release" else "原文发布"
+        else:
+            phase = "快讯待核"
     # A feed subscription is not a company mention, and aggregated summaries
     # may contain unrelated headlines. Neither is used as a clustering anchor.
     if "Nasdaq Trade Halts" in item["source"] and "Resumption scheduled" in title:
@@ -155,6 +170,13 @@ def thread_reports(frame):
     horizon = pd.Timedelta(hours=72)
     for record in frame.to_dict("records"):
         row = _report(record)
+        if row["macro_key"]:
+            # A recurring series URL is shared across months. Only combine
+            # matching indicator AND statistical month, never adjacent releases.
+            slot = "release:" + row["macro_key"]
+            row["basis"] = "同指标与统计期" if slot in groups else "首见"
+            groups.setdefault(slot, []).append(row)
+            continue
         stamp = row["published_at"]
         keys = []
         # All Nasdaq notices use the same landing page. Only the symbol and
@@ -244,6 +266,10 @@ def _union(rows, field):
 
 
 def _classify(rows, diverse, recent):
+    if any(r.get("macro_dispute") for r in rows):
+        return "P2", ("数值待核", "同一统计期的最新两路季调值不一致")
+    if all(r["phase"] == "快讯待核" for r in rows):
+        return "P2", ("美国宏观快讯", "尚无官方证据")
     # Do not treat a denial, rumour, or an official item on a *different*
     # aspect of a story as verification of a severe claim.
     critical = [r for r in rows if (r["major"] or URGENT.intersection(r["actions"]) or r["risk"] >= 75)
@@ -431,7 +457,7 @@ def dossier(event, history, end, hours):
             continue
         report = {k: row[k] for k in (
             "article_id", "event_id", "title", "source", "publisher", "language",
-            "actors", "places", "phase", "triggers", "basis", "tone", "sentiment_engine", "time_parse_error",
+            "actors", "places", "phase", "triggers", "basis", "tone", "sentiment_engine", "time_parse_error", "macro_key",
         )}
         evidence.append(dict(report, url=article_url(row["url"]), active=row["article_id"] in event["ids"],
                              published_at=row["published_at"].isoformat(), collected_at=row["collected_at"].isoformat()))

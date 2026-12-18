@@ -7,7 +7,7 @@ from filelock import Timeout
 from pandas import Timestamp
 
 from src.news_collector import fast_scan
-from src.release_watch import check
+from src.release_watch import check, GAPS, idle_delay
 from src.config import MONITOR_DB
 
 
@@ -15,7 +15,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--interval", type=int, default=0, help="Minutes between starts; 0 = once")
     parser.add_argument("--watch", action="store_true", help="Use per-feed cadence until stopped")
-    parser.add_argument("--priority", action="store_true", help="Only check high-priority routes")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--priority", action="store_true", help="Only check high-priority routes")
+    scope.add_argument("--macro", action="store_true", help="Check only the BLS data API and FRED backup")
     args = parser.parse_args()
     if args.interval < 0 or args.watch and args.interval:
         parser.error("Use --watch or a non-negative --interval, not both.")
@@ -25,19 +27,21 @@ def main():
     while True:
         start = monotonic()
         try:
-            stats = fast_scan(scheduled=args.watch, priority_only=args.priority)
+            stats = fast_scan(scheduled=args.watch, priority_only=args.priority, macro_only=args.macro)
             if args.watch and not stats["feeds"]:
-                sleep(5)
+                sleep(idle_delay())
                 continue
             message = (f"财经监测 · {stats['ok']}/{stats['feeds']} 路可用 · {stats['unchanged']} 路未变 · "
                        f"财经 {stats['kept']} 条 · 范围外 {stats['filtered']} 条 · 新增 {stats['new_observations']} 条订阅记录 · "
                        f"{stats['elapsed']} 秒")
-            ok = stats["ok"] > 0
+            ok = stats["ok"] > 0 or (args.macro and stats["feeds"] == 0)
+            if args.macro and not stats["feeds"]:
+                message = "统计通道处于间隔或配额保护中，本轮未发请求。"
             if args.watch:
                 try:
                     for slot in check(MONITOR_DB, Timestamp.now(tz="UTC")):
                         key = (slot["date"], slot["label"], slot["state"])
-                        if slot["state"] in {"未见原件", "已收未预警"} and key not in reported:
+                        if slot["state"] in GAPS and key not in reported:
                             print("[日程核对]", *key, flush=True)
                             reported.add(key)
                 except Exception as exc:
@@ -55,7 +59,7 @@ def main():
             message, ok = f"采集未完成：{type(exc).__name__}", False
         print(datetime.now().isoformat(timespec="seconds"), message, flush=True)
         if args.watch:
-            sleep(5)
+            sleep(idle_delay())
             continue
         if not args.interval:
             return 0 if ok else 1
