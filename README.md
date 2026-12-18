@@ -4,7 +4,9 @@ The workbench focuses exclusively on financial markets, macro policy, corporate 
 
 ### Monitor workflow
 
-- Start the Windows dashboard as before. Use **快速采集** for a one-shot public metadata scan or **开启分级值守** for this local server's lifetime. Alternatively, run **持续采集.cmd** (`python -m src.monitor_scan --watch`) in a separate console. Ctrl+C stops that loop. Intervals are 75–900 seconds after completion, not latency guarantees. Existing scheduled tasks are unchanged.
+- US nonfarm payrolls, CPI and PPI have two free statistical delivery paths, the BLS public API and St. Louis Fed FRED. Both use BLS observations. `python -m src.monitor_scan --macro` checks these data only. `python -m src.release_watch --require-original` keeps missing press releases visible even after series-based backfill. See [sources and validation](docs/us_macro.md).
+
+- Start the Windows dashboard as before. Use **快速采集** for a one-shot public metadata scan or **开启分级值守** for this local server's lifetime. Alternatively, run **持续采集.cmd** (`python -m src.monitor_scan --watch`) in a separate console. Ctrl+C stops that loop. Polling adapts to the source, trading session and release calendar; intervals are not latency guarantees. Existing scheduled tasks are unchanged.
 - Inspect **覆盖核对** for missing scheduled releases and stale or overdue subscriptions, P1 evidence, changes since the previous poll, publication vs. discovery times, and volume shifts across eight dimensions. Reviews reopen on new coverage. Alerts are logged locally; no messages are sent. Source diversity is not verification.
 - **完整采集与模型复核** and `python -m src.daily_run` drain eligible English reports into the existing model pipeline. Neither quick capture nor that command invokes paid generation. See the [monitor runbook and benchmark](docs/monitoring.md).
 
@@ -45,7 +47,7 @@ After local model setup, run `python -m src.daily_run` for RSS, incremental FinB
 - Sector Detail: shows a sector radar chart, trend framework, key companies, topics, evidence sentences, and high-risk news.
 - Article Explorer: search titles, tickers, companies, topics or event IDs and combine UTC dates, sectors, risks, publishers and feeds. Empty filters include all; a single date selects one day. Grouping happens after filtering, with matching reports expandable. Browse 12 cards per page or switch to the full table.
 - Evaluation: provides a 300-item stratified blind-labeling workflow, an all-neutral/lexicon/FinBERT three-way classification comparison, confusion matrices, risk and evidence metrics, FinBERT calibration, and error analysis. Descriptive comparisons of the six-dimensional formulas remain in a separate section.
-- RSS collection: 51 active financial definitions in `data/rss_sources.json` expand to 93 subscriptions (21 priority) with the current ticker list. Per-feed limits are ceilings, not expected volume.
+- RSS collection: 54 active financial definitions in `data/rss_sources.json` expand to 96 subscriptions (22 regular priority) with the current ticker list. Per-feed limits are ceilings, not expected volume.
 
 Heatmaps on Market Overview and Sector Comparison use continuous color scales by mode. In relative mode, Optimism uses `Greens`, Attention uses `Blues`, and the remaining caution-oriented metrics use `RdYlGn_r`, where higher values trend red. In absolute mode, Optimism remains `Greens`, Attention remains `Blues`, Fear uses `Reds` for a clear green/red contrast, and Uncertainty, Disagreement, and Risk Intensity continue to use `RdYlGn_r`.
 

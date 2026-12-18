@@ -75,6 +75,7 @@ _PATTERNS = {
     for tag, (en, zh) in TOPICS.items()
 }
 OFFICIAL = {
+    "BLS Public Data": "关键经济数据", "St. Louis Fed FRED": "关键经济数据",
     "巨潮资讯·业绩与风险": "上市公司披露", "巨潮资讯·停牌": "停牌与退市",
     "巨潮资讯·立案": "金融监管",
     "Nasdaq Trade Halts": "停牌与退市", "Fed Monetary Policy": "央行与资金面",

@@ -1,5 +1,107 @@
 [
   {
+    "label": "美国 GDP 估算",
+    "source": "BEA Releases",
+    "pattern": "^(?:GDP,? \\(|Gross Domestic Product)",
+    "zone": "America/New_York",
+    "clock": "08:30",
+    "dates": [
+      "2026-12-23"
+    ],
+    "url": "https://www.bea.gov/news/schedule"
+  },
+  {
+    "label": "美国收入与支出（含 PCE）",
+    "source": "BEA Releases",
+    "pattern": "^Personal Income and Outlays",
+    "zone": "America/New_York",
+    "clock": "08:30",
+    "dates": [
+      "2026-12-23"
+    ],
+    "url": "https://www.bea.gov/news/schedule"
+  },
+  {
+    "label": "美国 GDP 估算",
+    "source": "BEA Releases",
+    "pattern": "^(?:GDP,? \\(|Gross Domestic Product)",
+    "zone": "America/New_York",
+    "clock": "08:30",
+    "dates": [
+      "2027-01-28",
+      "2027-02-25",
+      "2027-03-31",
+      "2027-04-29",
+      "2027-05-27",
+      "2027-06-25",
+      "2027-07-29",
+      "2027-08-25",
+      "2027-09-30",
+      "2027-10-28",
+      "2027-11-24",
+      "2027-12-22"
+    ],
+    "url": "https://www.bea.gov/news/schedule/next-year"
+  },
+  {
+    "label": "美国收入与支出（含 PCE）",
+    "source": "BEA Releases",
+    "pattern": "^Personal Income and Outlays",
+    "zone": "America/New_York",
+    "clock": "08:30",
+    "dates": [
+      "2027-01-28",
+      "2027-02-25",
+      "2027-03-31",
+      "2027-04-29",
+      "2027-05-27",
+      "2027-06-25",
+      "2027-07-29",
+      "2027-08-25",
+      "2027-09-30",
+      "2027-10-28",
+      "2027-11-24",
+      "2027-12-22"
+    ],
+    "url": "https://www.bea.gov/news/schedule/next-year"
+  },
+  {
+    "label": "美国货物与服务贸易",
+    "source": "BEA Releases",
+    "pattern": "^U\\.S\\. International Trade in Goods",
+    "zone": "America/New_York",
+    "clock": "08:30",
+    "dates": [
+      "2027-01-07",
+      "2027-02-04",
+      "2027-03-09",
+      "2027-04-06",
+      "2027-05-05",
+      "2027-06-09",
+      "2027-07-07",
+      "2027-08-05",
+      "2027-09-08",
+      "2027-10-06",
+      "2027-11-04",
+      "2027-12-07"
+    ],
+    "url": "https://www.bea.gov/news/schedule/next-year"
+  },
+  {
+    "label": "美国国际收支和投资头寸",
+    "source": "BEA Releases",
+    "pattern": "^U\\.S\\. International Transactions",
+    "zone": "America/New_York",
+    "clock": "08:30",
+    "dates": [
+      "2027-03-24",
+      "2027-06-24",
+      "2027-09-22",
+      "2027-12-17"
+    ],
+    "url": "https://www.bea.gov/news/schedule/next-year"
+  },
+  {
     "label": "美国非农就业",
     "source": "US Employment",
     "pattern": "employment situation|nonfarm payroll|payroll employment",
