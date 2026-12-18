@@ -24,11 +24,12 @@ def bridge_streamlit_secrets() -> None:
 bridge_streamlit_secrets()
 
 st.set_page_config(
-    page_title="财经速读 · Market Desk",
+    page_title="财经舆情监测 · Market Desk",
     layout="wide",
 )
 
-from src.config import LLM_MODEL_BRIEF_CANDIDATES, get_demo_pin
+from src.config import LLM_MODEL_BRIEF_CANDIDATES, MONITOR_DB, get_demo_pin
+from src.news_collector import fast_scan
 from src.data_loader import DEMO_DATA_LABEL, REAL_DATA_LABEL, has_real_articles
 from src.brief_generator import generate_daily_brief
 from src.daily_run import STATUS, scan
@@ -41,25 +42,53 @@ BASE_DIR = Path(__file__).resolve().parent
 st.html(BASE_DIR / "src" / "dashboard.css")
 
 
-@st.fragment(run_every=60)
+@st.fragment(run_every=10)
 def follow_local_scans():
     """Pick up scheduler updates without a browser reload or a network call."""
-    try:
-        stamp = STATUS.stat().st_mtime_ns
-    except OSError:
-        stamp = 0
+    stamp = []
+    for path in (STATUS, MONITOR_DB, Path(str(MONITOR_DB) + "-wal")):
+        try:
+            stamp.append(path.stat().st_mtime_ns)
+        except OSError:
+            stamp.append(0)
     previous = st.session_state.get("last_scan_stamp", stamp)
     st.session_state["last_scan_stamp"] = stamp
     if previous != stamp:
         st.rerun()
 
 
+st.sidebar.subheader("财经监测与采集", anchor=False)
+
 if os.getenv("DASHBOARD_LOCAL") == "1":
+    from src.live_watch import desktop_watch
     follow_local_scans()
+    watcher = desktop_watch()
+    if watcher.running() and not watcher.cancel.is_set():
+        st.sidebar.button("停止看板值守", icon=":material/pause:", on_click=watcher.stop, width="stretch")
+        st.sidebar.caption("分级值守中 · " + watcher.message)
+    elif watcher.running():
+        st.sidebar.caption("本轮采集结束后停止。")
+    else:
+        st.sidebar.button("开启分级值守", icon=":material/play_arrow:", on_click=watcher.start,
+                          width="stretch", help="按订阅每 75 秒至 15 分钟检查。随本机看板服务停止，不改计划任务。")
 
-st.sidebar.subheader("数据与阅读", anchor=False)
+if st.sidebar.button("快速采集", type="primary", icon=":material/sensors:", width="stretch",
+                     help="仅收录财经报道和金融机构公告。不会运行模型或生成付费简报。"):
+    with st.spinner("采集公开订阅…"):
+        try:
+            quick = fast_scan()
+        except Exception as exc:
+            st.sidebar.warning(f"快采未完成（{type(exc).__name__}），请检查是否已有任务在运行。")
+        else:
+            if quick["ok"]:
+                st.sidebar.success(f"{quick['ok']}/{quick['feeds']} 路可用，新增 {quick['new_observations']} 条财经订阅记录。")
+                if quick.get("alerts") is None:
+                    st.sidebar.warning("本轮预警日志未生成，请查看实时事件队列。")
+                st.session_state["data_source_mode"] = REAL_DATA_LABEL
+            else:
+                st.sidebar.warning("无可用订阅，保留已有记录。")
 
-real_available = has_real_articles()
+real_available = has_real_articles() or MONITOR_DB.is_file()
 source_options = [REAL_DATA_LABEL, DEMO_DATA_LABEL]
 if "data_source_mode" not in st.session_state:
     st.session_state["data_source_mode"] = REAL_DATA_LABEL if real_available else DEMO_DATA_LABEL
@@ -84,7 +113,7 @@ if st.session_state["data_source_mode"] == REAL_DATA_LABEL:
     if REPLAY_PATH.is_file():
         st.sidebar.radio("情绪口径", ["FinBERT", "采集存档"], key="score_view", horizontal=True,
                          help="FinBERT 用同一版本重读全部标题和摘要。采集存档保留旧引擎结果。")
-    if st.sidebar.button("刷新真实新闻", type="primary", icon=":material/refresh:", width="stretch"):
+    if st.sidebar.button("完整采集与模型复核", icon=":material/refresh:", width="stretch"):
         with st.spinner("抓取新闻、归并事件、复核模型…"):
             try:
                 result = scan()
@@ -144,10 +173,15 @@ st.sidebar.caption("新闻情绪仅供研究，不是价格走势或投资建议
 pages = {
     "MARKET DESK": [
         st.Page(
+            BASE_DIR / "pages" / "0_Monitor.py",
+            title="财经舆情监测",
+            icon=":material/radar:",
+            default=True,
+        ),
+        st.Page(
             BASE_DIR / "pages" / "1_Market_Overview.py",
             title="财经速读",
             icon=":material/dashboard:",
-            default=True,
         ),
         st.Page(
             BASE_DIR / "pages" / "2_Sector_Comparison.py",

@@ -20,7 +20,17 @@ from src.topic_risk_tagger import TagResult
 class DataSourceAndFulltextTests(unittest.TestCase):
     def test_external_source_config_contract(self) -> None:
         sources = enabled_rss_sources()
-        self.assertEqual(len(sources), 20)
+        self.assertGreaterEqual(len(sources), 48)
+        self.assertTrue({"Nasdaq Trade Halts", "人民银行新闻", "国家统计局数据发布", "证监会要闻",
+                         "BOJ Releases", "BEA Releases"} <= {s.name for s in sources})
+        self.assertTrue(all(s.interval_seconds >= 60 for s in sources))
+        self.assertEqual({s.channel for s in sources}, {"official", "media", "aggregator"})
+        self.assertTrue({"SEC Releases", "Fed Releases", "China News Finance", "Google News CN Equities"}
+                        <= {s.name for s in sources})
+        self.assertFalse({"FDA Recalls", "Hacker News Frontpage", "InfoQ China", "Google News Reputation",
+                          "Google News CN Response", "Google News Supply"} & {s.name for s in sources})
+        self.assertTrue(all(s.monitor_only for s in sources if s.language == "zh"))
+        self.assertTrue(any(s.language == "zh" for s in sources))
         self.assertTrue(any(source.kind == "ticker_template" for source in sources))
         self.assertTrue(all(0 < source.source_weight <= 1 for source in sources))
         self.assertTrue(all(source.max_entries > 0 for source in sources))

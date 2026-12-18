@@ -34,6 +34,20 @@ def annotations(frame):
 
 
 class ModelLabTests(unittest.TestCase):
+    def test_scan_reuses_only_successful_exact_sentences_and_forgets_after_job(self):
+        batches = []
+        def predict(resource, batch):
+            batches.append(batch)
+            return [sentiment.SentenceSentiment(text, .8, .1, .1, .7, .8,
+                    "lexicon" if text == "retry" else "finbert") for text in batch]
+        with patch.object(sentiment, "load_finbert_resources"), patch.object(sentiment, "_recover_batch", predict):
+            with sentiment.scan_predictions():
+                sentiment.score_sentences_finbert(["Same", "retry"])
+                second = sentiment.score_sentences_finbert(["Same", "same", "retry"])
+            sentiment.score_sentences_finbert(["Same"])
+        self.assertEqual(batches, [["Same", "retry"], ["same", "retry"], ["Same"]])
+        self.assertEqual([r.sentence for r in second], ["Same", "same", "retry"])
+
     def test_transitive_duplicates_and_heldout_labels_are_isolated(self):
         frame = sample()
         frame.loc[1, "event_id"] = frame.loc[0, "event_id"]

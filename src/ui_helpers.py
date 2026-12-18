@@ -13,7 +13,7 @@ from src.config import (
 from src.model_replay import REPLAY_PATH, verified_view
 from src.data_loader import (
     DEMO_DATA_LABEL, REAL_DATA_LABEL, analysis_window, collection_cutoffs,
-    filter_working_set, load_articles, replay_time,
+    filter_working_set, load_articles, load_real_articles, replay_time,
 )
 
 # Heatmap colors follow metric semantics: green = optimism, red tones = caution metrics, blue = attention.
@@ -292,13 +292,15 @@ def count_bar_chart(counts: pd.Series, color: str, height: int = 300, top_n: int
 
 
 @st.cache_data(show_spinner=False, max_entries=4)
-def _cached_articles(source_mode: str, file_versions: tuple, use_model: bool) -> pd.DataFrame:
+def _cached_articles(source_mode: str, file_versions: tuple, use_model: bool, evaluation: bool) -> pd.DataFrame:
     # Cache the immutable input only. Time windows and weights move on every rerun.
-    frame = load_articles(source_mode=source_mode, load_all_history=True)
+    # The fixed annotation cohort must remain aligned to the original archive.
+    frame = (load_real_articles(load_all_history=True) if evaluation and source_mode == REAL_DATA_LABEL
+             else load_articles(source_mode=source_mode, load_all_history=True))
     return verified_view(frame) if use_model else frame
 
 
-def load_dashboard_history(source_mode: str) -> pd.DataFrame:
+def load_dashboard_history(source_mode: str, *, evaluation=False) -> pd.DataFrame:
     paths = ([REAL_PROCESSED_ARTICLES_PATH] if source_mode == REAL_DATA_LABEL
              else [DEMO_PROCESSED_ARTICLES_PATH, DATA_DIR / "demo_articles.csv"])
     use_model = (source_mode == REAL_DATA_LABEL and REPLAY_PATH.is_file() and
@@ -312,7 +314,7 @@ def load_dashboard_history(source_mode: str) -> pd.DataFrame:
             versions.append((str(path), stat.st_mtime_ns, stat.st_size))
         except OSError:
             versions.append((str(path), None, None))
-    return _cached_articles(source_mode, tuple(versions), use_model)
+    return _cached_articles(source_mode, tuple(versions), use_model, evaluation)
 
 
 def render_cutoff_selector(source_mode: str) -> None:
