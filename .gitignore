@@ -8,6 +8,7 @@ env/
 .streamlit/secrets.toml
 .dashboard-run/
 data/model_lab/
+data/monitor/
 data/reader/
 .env
 *.env

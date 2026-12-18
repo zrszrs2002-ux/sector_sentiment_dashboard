@@ -131,7 +131,7 @@ def ensure_article_columns(record: dict[str, str]) -> dict[str, str]:
     return {column: record.get(column, "") for column in EXPECTED_ARTICLE_COLUMNS}
 
 
-def preprocess_records(records: list[dict[str, str]]) -> list[dict[str, str]]:
+def preprocess_records(records: list[dict[str, str]], *, skip_ids: set[str] | None = None) -> list[dict[str, str]]:
     """Normalize timestamps and mark duplicate URLs, exact titles, and highly similar titles."""
     processed: list[dict[str, str]] = []
     seen_urls: set[str] = set()
@@ -139,29 +139,21 @@ def preprocess_records(records: list[dict[str, str]]) -> list[dict[str, str]]:
     prefixes: dict[tuple[str, ...], list[str]] = {}
 
     for raw_record in records:
-        record = ensure_article_columns(raw_record)
-
-        normalize_record_times(record)
-
-        url_key = str(record.get("url", "")).strip().lower()
-        title_key = normalize_title(record.get("title", ""))
+        url_key = str(raw_record.get("url", "")).strip().lower()
+        title_key = normalize_title(raw_record.get("title", ""))
         prefix = tuple(title_key.split()[:SIMILAR_PREFIX_TOKEN_COUNT])
 
         dedup_reason = "unique"
-        if url_key and url_key in seen_urls:
+        skip = skip_ids and str(raw_record.get("article_id", "")).strip() in skip_ids
+        if (url_key and url_key in seen_urls) or (title_key and title_key in seen_titles):
             dedup_reason = "duplicate"
-        elif title_key and title_key in seen_titles:
-            dedup_reason = "duplicate"
-        else:
+        elif not skip:
             # is_similar_reprint requires the same first N tokens. Index even
             # titles seen on duplicate URLs: they still affect later articles.
             for previous_title in prefixes.get(prefix, ()):
                 if is_similar_reprint(title_key, previous_title):
                     dedup_reason = "similar_reprint"
                     break
-
-        record["is_duplicate"] = "True" if dedup_reason != "unique" else "False"
-        record["dedup_factor"] = str(DEFAULT_DEDUP_FACTORS[dedup_reason])
 
         if url_key:
             seen_urls.add(url_key)
@@ -170,7 +162,12 @@ def preprocess_records(records: list[dict[str, str]]) -> list[dict[str, str]]:
             if len(prefix) == SIMILAR_PREFIX_TOKEN_COUNT:
                 prefixes.setdefault(prefix, []).append(title_key)
 
-        processed.append(record)
+        if not skip:
+            record = ensure_article_columns(raw_record)
+            normalize_record_times(record)
+            record["is_duplicate"] = "True" if dedup_reason != "unique" else "False"
+            record["dedup_factor"] = str(DEFAULT_DEDUP_FACTORS[dedup_reason])
+            processed.append(record)
 
     return processed
 
@@ -209,7 +206,7 @@ def write_csv_atomic(path: Path, fieldnames: list[str], records: list[dict[str, 
         with temp_path.open("w", encoding=CSV_EXPORT_ENCODING, newline="") as file:
             writer = csv.DictWriter(file, fieldnames=fieldnames)
             writer.writeheader()
-            writer.writerows([normalize_csv_record(fieldnames, record) for record in records])
+            writer.writerows(normalize_csv_record(fieldnames, record) for record in records)
 
         if path.exists() and path.stat().st_size > 0:
             backup_dir = path.parent / "backups"
@@ -234,7 +231,7 @@ def write_article_csv(path: Path, records: list[dict[str, str]]) -> None:
         with temp_path.open("w", encoding=CSV_EXPORT_ENCODING, newline="") as file:
             writer = csv.DictWriter(file, fieldnames=EXPECTED_ARTICLE_COLUMNS)
             writer.writeheader()
-            writer.writerows([ensure_article_columns(record) for record in records])
+            writer.writerows(ensure_article_columns(record) for record in records)
 
         if path.exists() and path.stat().st_size > 0:
             backup_dir = path.parent / "backups"

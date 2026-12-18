@@ -22,6 +22,7 @@ from src.config import (
 from src.daily_snapshots import write_daily_snapshots
 from src.data_loader import DEMO_DATA_LABEL, REAL_DATA_LABEL
 from src.event_clustering import cluster_articles, cluster_articles_incremental
+from src.finance_scope import relevant
 from src.article_rules import (
     article_parts, article_text, join_sentence_parts, merge_semicolon_values,
     merge_tag_results, normalize_evidence_text, resolve_mapping, refresh_rules,
@@ -430,10 +431,15 @@ def data_source_for_output_path(output_path: Path) -> str:
     return str(output_path)
 
 
+def _publish_scores(records, data_source):
+    scoped = [r for r in records if relevant(r)] if data_source == REAL_DATA_LABEL else records
+    write_daily_snapshots(scoped, data_source)
+
+
 def write_pipeline_outputs(output_path: Path, records: list[dict[str, str]], data_source: str) -> None:
     write_article_csv(output_path, records)
     write_article_csv(ERROR_RECORDS_PATH, [record for record in records if record.get("processing_error")])
-    write_daily_snapshots(records, data_source)
+    _publish_scores(records, data_source)
 
 
 def process_articles(input_path=None, output_path=None) -> list[dict[str, str]]:
@@ -448,13 +454,14 @@ def process_articles(input_path=None, output_path=None) -> list[dict[str, str]]:
     enriched_records = cluster_result.records
     write_article_csv(output_path, enriched_records)
     write_article_csv(ERROR_RECORDS_PATH, error_records)
-    write_daily_snapshots(enriched_records, data_source_for_output_path(output_path))
+    _publish_scores(enriched_records, data_source_for_output_path(output_path))
     return enriched_records
 
 
-def process_articles_incremental(input_path, output_path, new_raw_records=None, *, persist=True) -> dict[str, object]:
+def process_articles_incremental(input_path, output_path, new_raw_records=None, *, persist=True, raw_records=None) -> dict[str, object]:
     output_path = Path(output_path)
-    raw_records = read_article_csv(input_path)
+    if raw_records is None:
+        raw_records = read_article_csv(input_path)
     existing_records = read_article_csv(output_path)
     source_context_count = sync_source_context_from_raw(existing_records, raw_records)
     if source_context_count:
@@ -477,13 +484,15 @@ def process_articles_incremental(input_path, output_path, new_raw_records=None, 
         if str(record.get("article_id", "")).strip()
     }
 
-    deduped_records = preprocess_records(raw_records)
-    candidate_records = [
-        record
-        for record in deduped_records
-        if str(record.get("article_id", "")).strip() not in processed_ids
-    ]
-    enriched_new_records, _error_records = enrich_records_batch(candidate_records)
+    # Include unprocessed rows from a previously interrupted run. Old headlines
+    # still seed the duplicate index, but do not need normalizing or scoring.
+    candidate_records = preprocess_records(raw_records, skip_ids=processed_ids)
+    if data_source_for_output_path(output_path) == REAL_DATA_LABEL:
+        candidate_records = [r for r in candidate_records if relevant(r)]
+    enriched_new_records = []
+    for offset in range(0, len(candidate_records), 512):
+        batch, _errors = enrich_records_batch(candidate_records[offset:offset + 512])
+        enriched_new_records.extend(batch)
 
     cluster_result = cluster_articles_incremental(existing_records, enriched_new_records)
     merged_records = cluster_result.records

@@ -89,12 +89,10 @@ def select_fulltext_candidates(
         driver_ids = set(drivers["article_id"].fillna("").astype(str))
 
     multi_representative_ids: set[str] = set()
-    for _event_id, group in df.groupby("_event", sort=False):
-        if len(group) < 2:
-            continue
-        representative = group.sort_values(["agg_weight", "article_id"], ascending=[False, True]).iloc[0]
-        if pd.notna(representative["_published"]) and representative["_published"].date() == now.date():
-            multi_representative_ids.add(str(representative["article_id"]))
+    multiples = df.loc[df["_event"].duplicated(keep=False)]
+    if not multiples.empty:
+        leads = multiples.sort_values(["agg_weight", "article_id"], ascending=[False, True]).drop_duplicates("_event")
+        multi_representative_ids.update(leads.loc[leads["_published"].dt.date.eq(now.date()), "article_id"].astype(str))
 
     today_df["_is_driver"] = today_df["article_id"].astype(str).isin(driver_ids)
     today_df["_is_multi_rep"] = today_df["article_id"].astype(str).isin(multi_representative_ids)
@@ -268,7 +266,8 @@ def fetch_and_rescore_fulltext(
                     }
                 )
 
-    write_fulltext_cache(cache)
+    if rescore_inputs or candidates:
+        write_fulltext_cache(cache)
     final_records = [by_id.get(str(record.get("article_id", "")), record) for record in working]
     result = {
         "records": final_records,

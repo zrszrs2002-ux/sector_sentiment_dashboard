@@ -29,7 +29,7 @@
 - 环境：项目虚拟环境和固定版本的 PyTorch / Transformers，参见 README。优先读取本项目 `.venv/finbert/<FINBERT_REVISION>/` 或标准 Hugging Face 缓存。无缓存的首次运行需允许模型下载。不要把凭据或权重提交到仓库。
 - `python -m src.daily_run`：采集、推理、拟合。与侧栏刷新共用锁；不调用 Luna。旧命令 `python -m src.news_collector` 仍有生成简报的时间门控，不要与新任务并行调度。
 - `python -m src.daily_run --offline`：无网络复验。仅在需要丢弃缓存复用时追加 `--rebuild`。不能用缺失的标签或不完整的新推理覆盖旧预测。
-- `data/model_lab/last_scan.json`：最近一次联网记录、失败源与处理数；`finbert.csv`：逐条预测；`candidate.json`：训练系数、评估和分布预览。报告中的样本和分数应按其创建时间解读。桌面启动器每分钟查看状态文件，任务完成后重载页面。原始快照与旧 Luna 简报不回写。
+- `data/model_lab/last_scan.json`：最近一次联网记录、失败源与处理数；`finbert.csv`：逐条预测；`candidate.json`：训练系数、评估和分布预览。报告中的样本和分数应按其创建时间解读。本地看板约每 10 秒检查采集库与状态文件，变化时重载页面。财经快采与漏报核对见[监测手册](monitoring.md)。原始快照与旧 Luna 简报不回写。
 - `data/reader/local.sqlite`：仅本地启动器持久化的阅读偏好、已读、收藏和新增标注。撤回只影响新增标签。常规云端浏览会话不在该库写入个人状态。
 - 计划任务名 `SectorSentimentRSSCollector`。每天 06、12、18、23 时按机器时区触发，限当前用户登录后运行，无需打开界面。发生休眠或离线时不保证准点；允许补跑，禁止重叠。查看：`Get-ScheduledTaskInfo -TaskName SectorSentimentRSSCollector`。暂停：`Disable-ScheduledTask -TaskName SectorSentimentRSSCollector`。
 - 仅在手动确认后用项目配置的首选模型生成简报；保留模型返回标识。没有可用新闻或调用失败不以模板覆盖。新闻情绪得分与模型撰写的简报属于不同阶段。

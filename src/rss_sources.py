@@ -11,6 +11,7 @@ from typing import Iterable
 import pandas as pd
 
 from src.config import RSS_SOURCES_PATH
+from src.priority_feeds import DISCLOSURES
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,13 @@ class RssSource:
     enabled: bool
     max_entries: int
     fulltext_allowed: bool = True
+    channel: str = "media"
+    language: str = "en"
+    publisher: str = ""
+    monitor_only: bool = False
+    adapter: str = "rss"
+    interval_seconds: int = 900
+    stale_hours: int = 72
 
 
 def split_multi_value(value: object) -> set[str]:
@@ -52,6 +60,13 @@ def load_rss_sources() -> list[RssSource]:
                 enabled=bool(item.get("enabled", True)),
                 max_entries=max(1, int(item.get("max_entries", 20))),
                 fulltext_allowed=bool(item.get("fulltext_allowed", True)),
+                channel=item.get("channel", "media"),
+                language=item.get("language", "en"),
+                publisher=str(item.get("publisher", "")).strip(),
+                monitor_only=bool(item.get("monitor_only", False)),
+                adapter=item.get("adapter", "rss"),
+                interval_seconds=int(item.get("interval_seconds", 900)),
+                stale_hours=int(item.get("stale_hours", 72)),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise RuntimeError(f"RSS source config item {index} is invalid: {exc}") from exc
@@ -59,6 +74,20 @@ def load_rss_sources() -> list[RssSource]:
             raise RuntimeError(f"RSS source config item {index} is missing a name/URL, or has an invalid kind.")
         if not 0 < source.source_weight <= 1:
             raise RuntimeError(f"RSS source {source.name}'s source_weight must be in (0, 1].")
+        if source.channel not in {"media", "official", "community", "aggregator"}:
+            raise RuntimeError(f"Invalid channel for {source.name}")
+        if source.adapter not in {"rss", "pbc", "stats", "csrc", "stcn", "halt", "hkma", *DISCLOSURES}:
+            raise RuntimeError(f"Unknown feed adapter for {source.name}")
+        if source.interval_seconds < 60 or source.stale_hours <= 0:
+            raise RuntimeError(f"Invalid cadence for {source.name}")
+        if source.adapter != "rss" and (not source.monitor_only or source.fulltext_allowed):
+            raise RuntimeError(f"Structured notices must stay monitor-only: {source.name}")
+        if source.language not in {"en", "zh"} or (
+            (source.language != "en" or source.channel == "community") and not source.monitor_only
+        ):
+            raise RuntimeError(f"Non-English and discussion feeds must be monitor_only: {source.name}")
+        if any(source.name == other.name for other in sources):
+            raise RuntimeError(f"Duplicate feed name: {source.name}")
         sources.append(source)
     return sources
 

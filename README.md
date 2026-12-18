@@ -1,6 +1,12 @@
-# AI-powered Sector Sentiment Intelligence Dashboard [English](./README.md) | [简体中文](./README.zh-CN.md)
+# Financial News Monitor & Sector Sentiment Dashboard [English](./README.md) | [简体中文](./README.zh-CN.md)
 
-An automated sector-level financial news sentiment radar.
+The workbench focuses exclusively on financial markets, macro policy, corporate performance, credit and financial regulation in Chinese and English. General news requires explicit financial relevance. It prioritizes events for review rather than inferring population opinion from headlines.
+
+### Monitor workflow
+
+- Start the Windows dashboard as before. Use **快速采集** for a one-shot public metadata scan or **开启分级值守** for this local server's lifetime. Alternatively, run **持续采集.cmd** (`python -m src.monitor_scan --watch`) in a separate console. Ctrl+C stops that loop. Intervals are 75–900 seconds after completion, not latency guarantees. Existing scheduled tasks are unchanged.
+- Inspect **覆盖核对** for missing scheduled releases and stale or overdue subscriptions, P1 evidence, changes since the previous poll, publication vs. discovery times, and volume shifts across eight dimensions. Reviews reopen on new coverage. Alerts are logged locally; no messages are sent. Source diversity is not verification.
+- **完整采集与模型复核** and `python -m src.daily_run` drain eligible English reports into the existing model pipeline. Neither quick capture nor that command invokes paid generation. See the [monitor runbook and benchmark](docs/monitoring.md).
 
 ## 1. Project Overview
 
@@ -39,7 +45,7 @@ After local model setup, run `python -m src.daily_run` for RSS, incremental FinB
 - Sector Detail: shows a sector radar chart, trend framework, key companies, topics, evidence sentences, and high-risk news.
 - Article Explorer: search titles, tickers, companies, topics or event IDs and combine UTC dates, sectors, risks, publishers and feeds. Empty filters include all; a single date selects one day. Grouping happens after filtering, with matching reports expandable. Browse 12 cards per page or switch to the full table.
 - Evaluation: provides a 300-item stratified blind-labeling workflow, an all-neutral/lexicon/FinBERT three-way classification comparison, confusion matrices, risk and evidence metrics, FinBERT calibration, and error analysis. Descriptive comparisons of the six-dimensional formulas remain in a separate section.
-- RSS collection: 20 active source definitions are managed externally in `data/rss_sources.json`, including Yahoo ticker templates, CNBC categories, MarketWatch categories, Google News, Nasdaq, Benzinga, The Motley Fool, Investing.com, Fortune, Business Insider, and NYT Business. The discontinued Reuters RSS service is not used.
+- RSS collection: 51 active financial definitions in `data/rss_sources.json` expand to 93 subscriptions (21 priority) with the current ticker list. Per-feed limits are ceilings, not expected volume.
 
 Heatmaps on Market Overview and Sector Comparison use continuous color scales by mode. In relative mode, Optimism uses `Greens`, Attention uses `Blues`, and the remaining caution-oriented metrics use `RdYlGn_r`, where higher values trend red. In absolute mode, Optimism remains `Greens`, Attention remains `Blues`, Fear uses `Reds` for a clear green/red contrast, and Uncertainty, Disagreement, and Risk Intensity continue to use `RdYlGn_r`.
 
@@ -47,7 +53,7 @@ Heatmaps on Market Overview and Sector Comparison use continuous color scales by
 
 The RSS layer reads only the title, summary, URL, publication timestamp, feed name, and the entry's `source/publisher`. If `publisher` is missing, the feed name is used as a fallback. `content` always retains the RSS summary. Full text is selectively retrieved for high-value articles from the current day and stored in `body_text`; it is used only for model analysis and is never displayed in the UI. Full-text requests are disabled in configuration for paywalled or aggregator redirect sources such as MarketWatch, Google News, Fortune, Business Insider, and NYT, which remain headline-feed sources only.
 
-The 20 currently enabled sources are: Yahoo Finance ticker template; CNBC Top News, Markets, Technology, Economy, Earnings, and Business; MarketWatch Top Stories, Real-time Headlines, and Market Pulse; Google News Business and Markets; Nasdaq Markets and Earnings; Benzinga Markets; The Motley Fool; Investing.com Stock Market News; Fortune; Business Insider; and NYT Business.
+Financial newsrooms, central banks, regulators and targeted market searches feed `data/monitor/finance.sqlite` (local, not versioned). The first capture imports only relevant items from active sources in the earlier inbox, never old alert history. Chinese articles are monitor-only.
 
 Primary data files:
 
@@ -118,7 +124,7 @@ The market radar averages only covered sectors equally for five dimensions. Sect
 
 ## 6. Local Setup
 
-On Windows, after setup, double-click **启动看板.cmd** in the project root. It prefers the project `.venv`, binds to `127.0.0.1:8501` or a free local port, and opens the browser once healthy. Repeated launches reuse this checkout’s server. Keep the console open; press Ctrl+C or run **停止看板.cmd** to stop it. Launching reads local data; use **Fetch latest news** to refresh. Without an API key, briefs are labeled as rule templates rather than Luna outputs.
+On Windows, after setup, double-click **启动看板.cmd** in the project root. It prefers the project `.venv`, binds to `127.0.0.1:8501` or a free local port, and opens the browser once healthy. Repeated launches reuse this checkout’s server. Keep the console open; press Ctrl+C or run **停止看板.cmd** to stop it. Launching only reads local data.
 
 ```bash
 cd sector_sentiment_dashboard
@@ -147,7 +153,7 @@ Collect real RSS news from the command line:
 python -m src.news_collector
 ```
 
-You can also select **Fetch Latest News** in the Streamlit sidebar. Real news is used by default when the real-data file is non-empty. If the file is empty or unreadable, the system displays a warning and falls back to Demo data.
+For a full scan without brief generation use **完整采集与模型复核**. Demo is selected if neither a monitor database nor a readable archive exists. Quick capture can initialize the monitor without model downloads.
 
 ## 7. Cloud Deployment
 
@@ -189,7 +195,7 @@ The Community Cloud container filesystem is ephemeral. RSS data, snapshots, hist
 
 The system separates frequent collection from once-daily brief generation:
 
-- RSS uses at most four concurrent workers and merges in configured order. Scheduled and manual refreshes share a file lock. No usable feeds means a nonzero CLI exit and no publication; duplicate-only responses remain valid. Old records get a versioned rules refresh, not a full model rerun.
+- Public feeds and release lists use up to 12 concurrent workers by default, with priority evidence committed first. Scheduled and manual refreshes share a file lock. No usable feeds means a nonzero CLI exit and no publication; duplicate-only responses remain valid. Old records get a versioned rules refresh, not a full model rerun.
 - After summary processing, the system selects full-text candidates from the current UTC day: Top Driver candidates, articles with `|sentiment_score| >= 0.5`, articles with `risk_intensity >= 60`, or representatives of multi-article events. Each run handles at most 30 articles, waits at least one second between requests, uses a 10-second timeout, and does not retry failures. Successfully retrieved articles are rescored in a batch, today's snapshots are rewritten, and the brief gate runs last.
 - Successful runs publish once after full-text processing. Daily scores record the 30-day UTC window, source, formula and pipeline revision. If the last 24 hours have no usable news, no new scores or brief are published. Old rows are retained. The trend picks one revision per day and separates incompatible revisions.
 - `BRIEF_GENERATION_HOUR_LOCAL` gates one scheduled brief per local day **per source**. Real uses `data/latest_brief.md` and `data/briefs/`; Demo uses `data/latest_brief_demo.md` and `data/briefs/demo/`. Forced regeneration does not bypass the data-coverage check. No real brief is generated from Demo.

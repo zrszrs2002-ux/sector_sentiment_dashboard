@@ -11,7 +11,8 @@ from __future__ import annotations
 import json
 import math
 import re
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
@@ -335,6 +336,19 @@ def _recover_batch(resources: FinbertResources, batch: list[str]) -> list[Senten
     return _recover_batch(resources, batch[:mid]) + _recover_batch(resources, batch[mid:])
 
 
+_scan_predictions = ContextVar("scan_predictions", default=None)
+
+
+@contextmanager
+def scan_predictions(enabled=True):
+    """Reuse exact, unrounded FinBERT results only within one collection + replay job."""
+    token = _scan_predictions.set({} if enabled else None)
+    try:
+        yield
+    finally:
+        _scan_predictions.reset(token)
+
+
 def score_sentences_finbert(sentences: list[str]) -> list[SentenceSentiment] | None:
     if not sentences:
         return []
@@ -344,12 +358,19 @@ def score_sentences_finbert(sentences: list[str]) -> list[SentenceSentiment] | N
         return None
 
     # Exact reuse only; case, punctuation and input order are restored verbatim.
-    unique = sorted(dict.fromkeys(sentences), key=len)
-    results = {}
+    cache = _scan_predictions.get()
+    results = {s: cache[s] for s in sentences if s in cache} if cache else {}
+    unique = sorted((s for s in dict.fromkeys(sentences) if s not in results), key=len)
     size = get_finbert_batch_size()
     for start in range(0, len(unique), size):
         batch = unique[start:start + size]
         results.update(zip(batch, _recover_batch(resources, batch), strict=True))
+    if cache is not None:
+        for text in unique:
+            if len(cache) >= 50000:
+                break
+            if results[text].engine == "finbert":
+                cache[text] = results[text]
     return [results[sentence] for sentence in sentences]
 
 

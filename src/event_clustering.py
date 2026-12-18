@@ -97,6 +97,7 @@ class UnionFind:
         values = timestamps or [None] * size
         self.min_timestamp = list(values)
         self.max_timestamp = list(values)
+        self.archived = [""] * size
 
     def find(self, item: int) -> int:
         while self.parent[item] != item:
@@ -109,6 +110,10 @@ class UnionFind:
         right_root = self.find(right)
         if left_root == right_root:
             return True
+        if (self.archived[left_root] and self.archived[right_root]
+                and self.archived[left_root] != self.archived[right_root]):
+            # One new roundup must not fuse two previously published histories.
+            return False
 
         timestamps = [
             value
@@ -132,6 +137,7 @@ class UnionFind:
         if self.rank[left_root] < self.rank[right_root]:
             left_root, right_root = right_root, left_root
         self.parent[right_root] = left_root
+        self.archived[left_root] = self.archived[left_root] or self.archived[right_root]
         self.min_timestamp[left_root] = merged_min
         self.max_timestamp[left_root] = merged_max
         if self.rank[left_root] == self.rank[right_root]:
@@ -148,7 +154,7 @@ def _clean_text(value: object) -> str:
 def event_text(record: dict[str, str]) -> str:
     title = _clean_text(record.get("title", ""))
     summary = _clean_text(record.get("summary", ""))
-    if summary.lower() == title.lower():
+    if summary.lower() == title.lower() or "Google News" in record.get("source", ""):
         summary = ""
     return " ".join(part for part in (title, summary) if part).strip()
 
@@ -291,51 +297,76 @@ def _has_polarity_conflict(left: dict[str, str], right: dict[str, str]) -> bool:
     )
 
 
-def _candidate_pairs(
-    records: list[dict[str, str]],
-    new_indices: set[int] | None,
-) -> list[tuple[int, int, bool]]:
-    times = [_published_timestamp(record) for record in records]
-    ordered = sorted((timestamp, index) for index, timestamp in enumerate(times) if timestamp is not None)
-    window_seconds = EVENT_TIME_WINDOW_HOURS * 3600
-    pairs: list[tuple[int, int, bool]] = []
+def _contexts(record):
+    tickers = split_tickers(record.get("tickers"))
+    if tickers:
+        return tickers
+    return {""} if str(record.get("sector", "")).strip() in {"", "Unmapped"} else set()
 
-    if new_indices is not None:
-        if not new_indices:
-            return pairs
-        ordered_times = [timestamp for timestamp, _index in ordered]
-        seen_pairs: set[tuple[int, int]] = set()
-        time_by_index = {index: timestamp for timestamp, index in ordered}
-        for new_index in new_indices:
-            new_time = time_by_index.get(new_index)
-            if new_time is None:
+
+def _active_rows(contexts, times, existing_count):
+    """Linear sweep per ticker: mark both ends of a possible 48h match without creating edges."""
+    buckets = {}
+    for index, keys in enumerate(contexts):
+        if times[index] is not None:
+            for key in keys:
+                buckets.setdefault(key, []).append((times[index], index))
+    active = set()
+    limit = EVENT_TIME_WINDOW_HOURS * 3600
+    for entries in buckets.values():
+        entries.sort()
+        for order in (entries, reversed(entries)):
+            last_new = last_any = None
+            for stamp, index in order:
+                previous = last_any if index >= existing_count else last_new
+                if previous is not None and abs(stamp - previous[0]) <= limit:
+                    active.update((index, previous[1]))
+                if index >= existing_count:
+                    last_new = stamp, index
+                last_any = stamp, index
+    return sorted(active)
+
+
+def _candidate_pairs(contexts, times, active, existing_count, similarity):
+    """Bound memory by the posting lists plus one row of neighbors, not all time pairs.
+
+    For Jaccard >= t, at least ceil(t*len(A)) tokens of A must occur in B and
+    vice versa. The first shared token in a common ordering must therefore be
+    in both prefixes. Rare-first ordering reduces work without dropping matches.
+    Embeddings use ticker/time blocking only, never a lexical recall filter.
+    """
+    from math import ceil
+
+    prefixes = {}
+    if isinstance(similarity, LexicalSimilarityIndex):
+        freq = Counter(token for tokens in similarity.tokens for token in tokens)
+        for index, tokens in zip(active, similarity.tokens, strict=True):
+            threshold = EVENT_UNMAPPED_LEXICAL_THRESHOLD if "" in contexts[index] else EVENT_LEXICAL_THRESHOLD
+            length = len(tokens) - ceil(threshold * len(tokens) - 1e-10) + 1
+            prefixes[index] = sorted(tokens, key=lambda t: (freq[t], t))[:length]
+    postings = {}
+    ordered = sorted((times[i], i) for i in active)
+    for stamp, index in ordered:
+        for key in contexts[index]:
+            for token in prefixes.get(index, (None,)):
+                postings.setdefault((key, token), []).append((stamp, index))
+
+    window = EVENT_TIME_WINDOW_HOURS * 3600
+    incremental = existing_count is not None
+    anchors = ((times[i], i) for i in active if i >= existing_count) if incremental else ordered
+    for stamp, index in anchors:
+        neighbors = set()
+        for key in contexts[index]:
+            for token in prefixes.get(index, (None,)):
+                bucket = postings[key, token]
+                start = (bisect_left(bucket, (stamp - window,)) if incremental
+                         else bisect_right(bucket, (stamp, index)))
+                end = bisect_right(bucket, (stamp + window, len(times)))
+                neighbors.update(bucket[start:end])
+        for _, other in sorted(neighbors):
+            if incremental and existing_count <= other <= index:
                 continue
-            start = bisect_left(ordered_times, new_time - window_seconds)
-            end = bisect_right(ordered_times, new_time + window_seconds)
-            for _other_time, other_index in ordered[start:end]:
-                if other_index == new_index:
-                    continue
-                left_index, right_index = sorted((new_index, other_index))
-                pair_key = (left_index, right_index)
-                if pair_key in seen_pairs:
-                    continue
-                seen_pairs.add(pair_key)
-                mode = _context_mode(records[left_index], records[right_index])
-                if mode is not None:
-                    pairs.append((left_index, right_index, mode == "strict"))
-        return pairs
-
-    for left_position, (left_time, left_index) in enumerate(ordered):
-        right_position = left_position + 1
-        while right_position < len(ordered):
-            right_time, right_index = ordered[right_position]
-            if right_time - left_time > window_seconds:
-                break
-            mode = _context_mode(records[left_index], records[right_index])
-            if mode is not None:
-                pairs.append((left_index, right_index, mode == "strict"))
-            right_position += 1
-    return pairs
+            yield index, other, "" in contexts[index]
 
 
 def _numeric_weight(record: dict[str, str]) -> float:
@@ -355,6 +386,7 @@ def _preunion_existing_events(
         event_id = str(record.get("event_id", "") or record.get("article_id", "")).strip()
         if not event_id:
             continue
+        union_find.archived[index] = event_id
         if event_id in first_by_event:
             union_find.union(
                 first_by_event[event_id],
@@ -374,11 +406,11 @@ def _assign_cluster_fields(
         members_by_root.setdefault(union_find.find(index), []).append(index)
 
     for members in members_by_root.values():
-        # Incremental comparisons always involve a new row. An all-old group
-        # with its original size was neither split nor extended. Reweighting
-        # may change its display representative but must not rename the event.
+        # Keep bookmarks stable when new reports extend a single intact event.
+        # Never reuse an ID for two fragments of a split historical group.
         prior_id = records[members[0]].get("event_id")
-        if prior_id and members[-1] < existing_count and len(members) == prior_sizes[prior_id]:
+        old = [records[i].get("event_id") for i in members if i < existing_count]
+        if prior_id and len(old) == prior_sizes[prior_id] and set(old) == {prior_id}:
             event_id = prior_id
         else:
             representative_index = min(
@@ -413,26 +445,29 @@ def _cluster_records(
     timestamps = [_published_timestamp(record) for record in clustered]
     union_find = UnionFind(len(clustered), timestamps)
     incremental = existing_count is not None
-    new_indices = set(range(existing_count or 0, len(clustered))) if incremental else None
     if incremental:
         _preunion_existing_events(union_find, clustered, existing_count or 0)
 
-    candidate_pairs = _candidate_pairs(clustered, new_indices)
-    active_indices = sorted({index for left, right, _strict in candidate_pairs for index in (left, right)})
+    contexts = [_contexts(record) for record in clustered]
+    active_indices = _active_rows(contexts, timestamps, existing_count or 0)
+    candidate_pair_count = 0
     matched_pair_count = 0
     requested = str(engine or EVENT_SIMILARITY_ENGINE).strip().lower()
     used_engine = requested
     device = "not-needed"
     fallback_reason = ""
 
-    if candidate_pairs:
+    if active_indices:
         local_index = {record_index: position for position, record_index in enumerate(active_indices)}
         texts = [event_text(clustered[index]) for index in active_indices]
         similarity = build_similarity_index(texts, engine=requested)
         used_engine = similarity.used_engine
         device = similarity.device
         fallback_reason = similarity.fallback_reason
-        for left, right, strict in candidate_pairs:
+        for left, right, strict in _candidate_pairs(
+            contexts, timestamps, active_indices, existing_count, similarity.index
+        ):
+            candidate_pair_count += 1
             if _has_polarity_conflict(clustered[left], clustered[right]):
                 continue
             if similarity.index.is_similar(local_index[left], local_index[right], strict=strict):
@@ -450,7 +485,7 @@ def _cluster_records(
             device=device,
             fallback_reason=fallback_reason,
             incremental=incremental,
-            candidate_pair_count=len(candidate_pairs),
+            candidate_pair_count=candidate_pair_count,
             matched_pair_count=matched_pair_count,
             compared_article_count=len(active_indices),
         ),
@@ -472,7 +507,7 @@ def cluster_articles_incremental(
     Existing event memberships are pre-unioned. Legacy data without event IDs is
     migrated with one full clustering pass.
     """
-    combined = [dict(record) for record in existing_records + new_records]
+    combined = existing_records + new_records
     if existing_records and not all(str(record.get("event_id", "")).strip() for record in existing_records):
         print("Detected historical processed data missing event_id; running a one-time full event-clustering migration.")
         return cluster_articles(combined, engine=engine)

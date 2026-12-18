@@ -5,6 +5,7 @@ import streamlit as st
 from src.calibration import run_experiment, shadow_preview
 from src.config import ANNOTATION_BLIND_PATH, FINBERT_REVISION
 from src.data_loader import REAL_DATA_LABEL
+from src.finance_scope import financial_frame
 from src.model_replay import REPLAY_PATH, read_scores, replay
 from src.reader import combined_labels, review_queue
 from src.reading_ui import local_mode, reader_state, remember
@@ -17,7 +18,7 @@ if not REPLAY_PATH.exists():
     st.info("尚未建立 FinBERT 重读缓存。在项目环境运行 python -m src.daily_run --offline，或刷新真实新闻。")
     st.stop()
 
-frame = load_dashboard_history(REAL_DATA_LABEL)
+frame = load_dashboard_history(REAL_DATA_LABEL, evaluation=True)
 if frame.attrs.get("scoring_view") != "FinBERT":
     try:
         frame = replay(frame, read_scores(frame))
@@ -42,7 +43,7 @@ with review:
     st.caption("只判断这篇报道表达的情绪，不预测价格。一个事件仅抽一篇，标注前不展示预测。")
     strategy = st.radio("选样", ["随机抽样", "低置信度优先"], horizontal=True)
     skipped = st.session_state.get("lab_skipped", [])
-    chosen = review_queue(frame, list(labels.article_id) + skipped, uncertain=strategy != "随机抽样")
+    chosen = review_queue(financial_frame(frame), list(labels.article_id) + skipped, uncertain=strategy != "随机抽样")
     if chosen.empty:
         st.info("没有尚未标注的事件。")
     else:

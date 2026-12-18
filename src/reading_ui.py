@@ -55,9 +55,11 @@ def display_status():
     latest = local_time(last.get("finished"))
     if last.get("status") != "ok":
         st.sidebar.warning(f"{latest} 扫描未完全成功，请核对数据时间和模型。")
+    if "alert_changes" in last and last["alert_changes"] is None:
+        st.sidebar.warning("最近完整采集的预警日志未完成。")
     if last.get("feed_count"):
         st.sidebar.caption(
-            f"最近扫描 {latest} 北京时间  ·  订阅 {last['successful_feed_count']}/{last['feed_count']} "
+            f"完整扫描 {latest} 北京时间  ·  订阅 {last['successful_feed_count']}/{last['feed_count']} "
             f"·  新增 {last['new_record_count']} 篇"
         )
 
