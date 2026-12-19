@@ -42,15 +42,23 @@ BASE_DIR = Path(__file__).resolve().parent
 st.html(BASE_DIR / "src" / "dashboard.css")
 
 
-@st.fragment(run_every=10)
-def follow_local_scans():
-    """Pick up scheduler updates without a browser reload or a network call."""
+def scan_stamp():
+    """Observe durable changes, not creation/removal of SQLite's temporary WAL."""
     stamp = []
-    for path in (STATUS, MONITOR_DB, Path(str(MONITOR_DB) + "-wal")):
+    for path in (STATUS, MONITOR_DB):
         try:
             stamp.append(path.stat().st_mtime_ns)
         except OSError:
             stamp.append(0)
+    live = desktop_watch()
+    stamp.append((live.running(), live.cancel.is_set(), live.message))
+    return stamp
+
+
+@st.fragment(run_every=5)
+def follow_local_scans():
+    """Pick up scheduler updates without a browser reload or a network call."""
+    stamp = scan_stamp()
     previous = st.session_state.get("last_scan_stamp", stamp)
     st.session_state["last_scan_stamp"] = stamp
     if previous != stamp:
@@ -61,6 +69,9 @@ st.sidebar.subheader("财经监测与采集", anchor=False)
 
 if os.getenv("DASHBOARD_LOCAL") == "1":
     from src.live_watch import desktop_watch
+    # A full rerun is already processing a user action. Never interrupt that
+    # run with an early st.rerun() before the selected widget is rendered.
+    st.session_state["last_scan_stamp"] = scan_stamp()
     follow_local_scans()
     watcher = desktop_watch()
     if watcher.running() and not watcher.cancel.is_set():
@@ -70,7 +81,7 @@ if os.getenv("DASHBOARD_LOCAL") == "1":
         st.sidebar.caption("本轮采集结束后停止。")
     else:
         st.sidebar.button("开启分级值守", icon=":material/play_arrow:", on_click=watcher.start,
-                          width="stretch", help="按订阅每 75 秒至 15 分钟检查。随本机看板服务停止，不改计划任务。")
+                          width="stretch", help="按信源和日程分级，宏观发布窗口优先，遵守上游配额。随本机看板服务停止，不改计划任务。")
 
 if st.sidebar.button("快速采集", type="primary", icon=":material/sensors:", width="stretch",
                      help="仅收录财经报道和金融机构公告。不会运行模型或生成付费简报。"):

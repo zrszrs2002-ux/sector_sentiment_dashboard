@@ -6,7 +6,13 @@ from threading import Event, Lock, Thread, enumerate as active_threads
 
 from filelock import Timeout
 
-from src.news_collector import fast_scan
+from src.release_watch import idle_delay
+
+def fast_scan(**options):
+    # A live Streamlit server can replace project modules. Do not pin an old
+    # provider list or scheduler in a worker that survives page reruns.
+    from src.news_collector import fast_scan as scan
+    return scan(**options)
 
 
 class LiveWatch:
@@ -41,13 +47,17 @@ class LiveWatch:
                 if scan["feeds"]:
                     self.message = (f"{datetime.now():%H:%M:%S} · 可用 {scan['ok']}/{scan['feeds']} 路 · "
                                     f"新增 {scan['new_observations']} 条")
+                    if scan.get("alerts"):
+                        self.message += f" · 预警变化 {len(scan['alerts'])} 条"
+                    elif scan.get("alerts") is None:
+                        self.message += " · 预警核对未完成"
                 elif self.message == "检查到期订阅…":
                     self.message = "等待下次到期"
             except Timeout:
                 self.message = "其他采集正在执行"
             except Exception as exc:
                 self.message = f"本轮未完成：{type(exc).__name__}"
-            self.cancel.wait(5)
+            self.cancel.wait(idle_delay())
 
 
 _idle = LiveWatch()

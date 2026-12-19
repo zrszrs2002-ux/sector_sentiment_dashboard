@@ -76,7 +76,7 @@ def load_rss_sources() -> list[RssSource]:
             raise RuntimeError(f"RSS source {source.name}'s source_weight must be in (0, 1].")
         if source.channel not in {"media", "official", "community", "aggregator"}:
             raise RuntimeError(f"Invalid channel for {source.name}")
-        if source.adapter not in {"rss", "pbc", "stats", "csrc", "stcn", "halt", "hkma", *DISCLOSURES}:
+        if source.adapter not in {"rss", "pbc", "stats", "csrc", "stcn", "halt", "hkma", "bls_api", "fred", *DISCLOSURES}:
             raise RuntimeError(f"Unknown feed adapter for {source.name}")
         if source.interval_seconds < 60 or source.stale_hours <= 0:
             raise RuntimeError(f"Invalid cadence for {source.name}")

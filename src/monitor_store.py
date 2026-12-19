@@ -13,6 +13,7 @@ import pandas as pd
 
 from src.finance_scope import relevant
 from src.major_events import material_hit, material_phase
+from src.preprocessing import format_utc_datetime
 
 
 @dataclass
@@ -61,6 +62,8 @@ def initialize(path: Path) -> dict:
                 pending INTEGER NOT NULL, UNIQUE(article_id, feed)
             );
             CREATE INDEX IF NOT EXISTS by_time ON inbox(published);
+            CREATE INDEX IF NOT EXISTS macro_by_time ON inbox(published,observed)
+                WHERE instr(payload,'"macro_key"') > 0;
             CREATE INDEX IF NOT EXISTS waiting ON inbox(id) WHERE pending=1;
             CREATE TABLE IF NOT EXISTS feeds (
                 feed TEXT PRIMARY KEY, etag TEXT, modified TEXT, retry_at INTEGER,
@@ -98,6 +101,11 @@ def initialize(path: Path) -> dict:
                 poll INTEGER PRIMARY KEY, status TEXT NOT NULL, changes INTEGER
             );
             CREATE TABLE IF NOT EXISTS scan_cycles (poll INTEGER PRIMARY KEY, first_poll INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS macro_heads (
+                feed TEXT, slot TEXT, signature TEXT, article_id TEXT, version INTEGER,
+                PRIMARY KEY(feed,slot)
+            );
+            CREATE TABLE IF NOT EXISTS api_budget (attempt REAL PRIMARY KEY);
             CREATE INDEX IF NOT EXISTS samples_by_source ON samples(source,ticker,poll DESC);
         """)
         return {row["feed"]: dict(row) for row in db.execute("SELECT * FROM feeds")}
@@ -135,8 +143,13 @@ FIELDS = ("article_id", "source", "publisher", "title", "summary", "url", "publi
 
 def select_due(path, configs, states, now, scheduled):
     """Called under the same capture lock by the foreground loop and manual callers."""
-    from src.release_watch import hot_sources
-    hot = hot_sources(datetime.fromtimestamp(now, UTC)) if scheduled else set()
+    from src.release_watch import hot_sources, release_due, release_window
+    from src.macro_data import NEW_YORK
+    instant = datetime.fromtimestamp(now, UTC)
+    hot = hot_sources(instant) if scheduled else set()
+    offset = release_window(instant) if scheduled else None
+    ny = instant.astimezone(NEW_YORK)
+    trading_window = ny.weekday() < 5 and 9*60+20 <= ny.hour*60+ny.minute <= 16*60+10
     selected = []
     with closing(connect(path)) as db, db:
         clocks = {r["feed"]: r for r in db.execute("SELECT * FROM capture_clock")}
@@ -145,8 +158,24 @@ def select_due(path, configs, states, now, scheduled):
             last = clocks.get(key)
             due = last["due"] if last else 0
             if last and config.source in hot:
-                due = min(due, last["checked"] + 75)
+                due = release_due(config.source, now, last["checked"], due, hot, offset)
+            if scheduled and last and config.ticker and trading_window:
+                due = min(due, last["checked"]+300)
+            if offset is not None and -40 <= offset < 0 and config.adapter != "halt":
+                # Don't enter a slow poll immediately before a timed release.
+                continue
             if scheduled and (now < due or states.get(key, {}).get("retry_at", 0) > now):
+                continue
+            if config.adapter == "bls_api":
+                if states.get(key, {}).get("retry_at", 0) > now:
+                    continue
+                db.execute("DELETE FROM api_budget WHERE attempt <= ?", (now-86400,))
+                count, latest = db.execute("SELECT count(*),max(attempt) FROM api_budget").fetchone()
+                # Include failed attempts and manual scans. Reserve before sending.
+                if count >= 20 or (latest is not None and now-latest < 60):
+                    continue
+                db.execute("INSERT INTO api_budget VALUES(?)", (now,))
+            if config.adapter == "fred" and last and now - last["checked"] < 60:
                 continue
             if config.adapter == "halt":
                 # Nasdaq limits this feed to once per minute, including manual refresh.
@@ -155,6 +184,23 @@ def select_due(path, configs, states, now, scheduled):
                 db.execute("INSERT OR REPLACE INTO capture_clock VALUES(?,?,?)", (key, now, now+60))
             selected.append(config)
     return selected
+
+
+def _series_version(db, key, item, facts):
+    """Keep revisions (including a reversion) without duplicating identical polls."""
+    slot = facts["slot"]
+    signature = sha256(json.dumps(facts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    prior = db.execute("SELECT * FROM macro_heads WHERE feed=? AND slot=?", (key,slot)).fetchone()
+    if prior and prior["signature"] == signature:
+        item["article_id"] = prior["article_id"]
+    else:
+        version = prior["version"] + 1 if prior else 1
+        if version > 1:
+            item["article_id"] += f"-v{version}"
+        db.execute("INSERT OR REPLACE INTO macro_heads VALUES(?,?,?,?,?)",
+                   (key,slot,signature,item["article_id"],version))
+    item.update(macro=facts, macro_key=slot, monitor_only=True,
+                macro_pair=f"{facts['level']}|{facts['previous']}")
 
 
 def _preserve_revision(db, item, key):
@@ -196,8 +242,16 @@ def record_poll(path: Path, configs, results, states, mode, elapsed, *, first_po
             rows = []
             for record in result.records:
                 item = {k: str(record.get(k) or "") for k in FIELDS}
+                for name in ("published_at", "collected_at"):
+                    if item[name] and not item[name].endswith("+00:00"):
+                        item[name] = format_utc_datetime(item[name])
                 item.update(channel=config.channel, monitor_only=config.monitor_only)
-                _preserve_revision(db, item, key)
+                if config.adapter in {"bls_api", "fred"}:
+                    _series_version(db, key, item, record["macro"])
+                else:
+                    if record.get("macro_key"):
+                        item["macro_key"] = record["macro_key"]
+                    _preserve_revision(db, item, key)
                 rows.append((item["article_id"], key, item["published_at"], item["collected_at"],
                              json.dumps(item, ensure_ascii=False), int(not item["monitor_only"])))
             count = db.executemany(
@@ -222,6 +276,15 @@ def record_poll(path: Path, configs, results, states, mode, elapsed, *, first_po
                 delay = config.interval_seconds
                 if gap or result.truncated:
                     delay = max(75, delay // 2)
+                if (result.oldest and result.newest and result.received >= 5 and config.adapter == "rss"
+                        and config.interval_seconds >= 120):
+                    span = datetime.fromisoformat(result.newest) - datetime.fromisoformat(result.oldest)
+                    if span.total_seconds() > 0:
+                        # Leave overlap for bursts and a missed check even when the
+                        # publisher silently limits its feed to the last few items.
+                        delay = min(delay, max(75, int(span.total_seconds()/3)))
+                if result.error in {"ConnectTimeout", "ReadTimeout", "ConnectionError"}:
+                    delay = min(3600, delay * 2**min(previous.get("streak", 0), 2))
                 db.execute("INSERT OR REPLACE INTO capture_clock VALUES(?,?,?)",
                            (key, checked, max(checked + delay, result.retry_at)))
             streak = 0 if result.ok else previous.get("streak", 0) + int(result.error != "cooldown")
@@ -257,6 +320,7 @@ def coverage(path: Path, end, configs):
     """Last sample per currently configured route as of cutoff, not just the fastest lane."""
     if not path.is_file():
         return pd.DataFrame()
+    end = pd.Timestamp(end).tz_convert("UTC")
     cutoff = end.isoformat(timespec="microseconds")
     with closing(connect(path)) as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -283,6 +347,8 @@ def coverage(path: Path, end, configs):
             state = "尚未检查"
         elif not sample["ok"]:
             state = sample["error"] or "失败"
+        elif sample["error"]:
+            state = sample["error"]
         elif sample["truncated"] or gap:
             state = "截断" if sample["truncated"] else "可能滚出"
         elif age is not None and age < -0.25:
@@ -321,21 +387,24 @@ def delivered(path: Path, watermark: int):
             db.execute("UPDATE inbox SET pending=0 WHERE pending=1 AND id<=?", (watermark,))
 
 
-def recent(path: Path, end: pd.Timestamp, days: int = 30) -> pd.DataFrame:
+def recent(path: Path, end: pd.Timestamp, days: int = 30, *, macro_only=False) -> pd.DataFrame:
     if not path.is_file():
         return pd.DataFrame()
+    end = pd.Timestamp(end).tz_convert("UTC")
     start = (end - pd.Timedelta(days=days)).isoformat(timespec="seconds")
     cutoff = end.isoformat(timespec="seconds")
     with closing(connect(path)) as db:
-        rows = db.execute("""SELECT payload FROM inbox
-            WHERE published>? AND published<=? AND observed<=? ORDER BY id""", (start, cutoff, cutoff))
+        sql = "SELECT payload FROM inbox WHERE published>? AND published<=? AND observed<=?"
+        if macro_only:
+            sql += """ AND instr(payload,'"macro_key"') > 0"""
+        rows = db.execute(sql + " ORDER BY id", (start, cutoff, cutoff))
         # Some official feeds alternate http/https across responses. Do not
         # reopen an alert, reset latency or count a new report for that alone.
         # Keep the first observed ID and preserve both raw observations for audit.
         records, seen = [], set()
         for payload, in rows:
             item = json.loads(payload)
-            if item.get("channel") == "official":
+            if item.get("channel") == "official" and not item.get("macro"):
                 key = (item["source"], item["url"].partition("://")[2], item["published_at"],
                        item["title"], item["summary"])
                 if key in seen:
@@ -356,6 +425,7 @@ def health(path: Path, end: pd.Timestamp):
     """Show only polls completed by this clock, not today's health on a replay."""
     if not path.is_file():
         return {}, pd.DataFrame()
+    end = pd.Timestamp(end).tz_convert("UTC")
     with closing(connect(path)) as db:
         row = db.execute("SELECT * FROM polls WHERE finished<=? ORDER BY id DESC LIMIT 1",
                          (end.isoformat(timespec="microseconds"),)).fetchone()
@@ -380,8 +450,8 @@ def health(path: Path, end: pd.Timestamp):
             "SELECT * FROM samples WHERE poll BETWEEN ? AND ?", db, params=(first, row["id"]))
 
 
-def track_alerts(path: Path, end: pd.Timestamp):
-    """Reconcile a 14-day publication horizon, but label late finds as backfill.
+def track_alerts(path: Path, end: pd.Timestamp, *, macro_only=False):
+    """Check 14 days of news, plus all 30 days of scheduled US statistics.
 
     A single material first report is logged at P2 pending corroboration. Only
     a primary release or diverse support can promote it. A new article ID, not
@@ -389,7 +459,15 @@ def track_alerts(path: Path, end: pd.Timestamp):
     """
     from src.monitor import combine, situations, thread_reports
 
-    frame = combine(pd.DataFrame(), recent(path, end, days=14), end)
+    end = pd.Timestamp(end).tz_convert("UTC")
+    observations = recent(path, end, days=30, macro_only=macro_only)
+    if not observations.empty:
+        cutoff = (end - pd.Timedelta(days=14)).isoformat(timespec="seconds")
+        keep = observations.published_at.gt(cutoff)
+        if "macro_key" in observations:
+            keep |= observations.macro_key.fillna("").ne("")
+        observations = observations[keep]
+    frame = combine(pd.DataFrame(), observations, end)
     if frame.empty:
         return []
     groups = thread_reports(frame)
@@ -398,9 +476,10 @@ def track_alerts(path: Path, end: pd.Timestamp):
         prior = {}
         by_evidence = {}
         for old in db.execute("""SELECT thread, evidence, priority FROM alerts WHERE id IN
-                (SELECT MAX(id) FROM alerts WHERE detected>=? AND detected<=? GROUP BY thread)""",
-                ((end - pd.Timedelta(days=14)).isoformat(timespec="microseconds"),
-                 end.isoformat(timespec="microseconds"))):
+                (SELECT MAX(id) FROM alerts WHERE detected>=? AND detected<=?
+                 AND (?=0 OR thread LIKE 'release:US %') GROUP BY thread)""",
+                ((end - pd.Timedelta(days=30)).isoformat(timespec="microseconds"),
+                 end.isoformat(timespec="microseconds"), int(macro_only))):
             prior[old["thread"]] = old
             for key in json.loads(old["evidence"]):
                 by_evidence[key] = old["thread"]
@@ -410,7 +489,7 @@ def track_alerts(path: Path, end: pd.Timestamp):
         # A current media rewrite must not mask a late official original.
         start = end - pd.Timedelta(hours=24)
         late = {k: [row for row in v if row["published_at"] <= start] for k, v in groups.items()}
-        batches = [(live, False), (situations(late, end, 14*24), True)]
+        batches = [(live, False), (situations(late, end, 30*24), True)]
         for events, backfill in batches:
             for event in events.itertuples(index=False):
                 identity = next((by_evidence[r["article_id"]] for r in groups[event.key]
@@ -435,6 +514,16 @@ def track_alerts(path: Path, end: pd.Timestamp):
                 else:
                     change = "后续报道"
                 reasons = list(event.reasons)
+                if trigger["macro_key"]:
+                    numerical = trigger["phase"] == "官方序列"
+                    if trigger.get("macro_dispute"):
+                        change = "序列更新待核"
+                    elif trigger["phase"] == "快讯待核":
+                        reasons.insert(0, "媒体线索 · 不作原件")
+                    else:
+                        if old and change != "预警升级":
+                            change = "序列更新待核" if numerical else "原件补齐"
+                        reasons.insert(0, "官方统计序列 · 非新闻稿" if numerical else "BLS 新闻稿")
                 if backfill or trigger["published_at"] <= end - pd.Timedelta(hours=24):
                     reasons.insert(0, change)
                     change = "迟到补报"
@@ -457,6 +546,7 @@ def track_alerts(path: Path, end: pd.Timestamp):
 def alert_history(path: Path, end: pd.Timestamp, hours: int):
     if not path.is_file():
         return []
+    end = pd.Timestamp(end).tz_convert("UTC")
     with closing(connect(path)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='alerts'").fetchone():
             return []

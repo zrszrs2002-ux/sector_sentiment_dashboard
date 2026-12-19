@@ -9,7 +9,7 @@ import json
 import re
 import sys
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -48,6 +48,7 @@ from src.mapping import load_company_mapping
 from src.finance_scope import relevant
 from src.priority_feeds import DISCLOSURES, LISTS, disclosure_entries, halt_entries, release_list
 from src import monitor_store as inbox
+from src import macro_data
 from src.monitor_store import FeedResult
 from src.preprocessing import read_article_csv, repair_mojibake, write_article_csv
 from src.rss_sources import (
@@ -248,7 +249,17 @@ def entry_to_record(entry: Any, feed_config: FeedConfig, collected_at: str) -> d
         "is_duplicate": "False",
         "dedup_factor": "1.0",
     }
-    return {column: record.get(column, "") for column in EXPECTED_ARTICLE_COLUMNS}
+    output = {column: record.get(column, "") for column in EXPECTED_ARTICLE_COLUMNS}
+    if feed_config.source in macro_data.INDICATORS and not time_parse_error:
+        from src.release_watch import schedule
+        for slot in schedule():
+            if macro_data.primary_match(output, slot, datetime.fromisoformat(collected_at)):
+                output["macro_key"] = macro_data.slot_key(slot)
+                break
+    elif feed_config.source in macro_data.RAPID_MEDIA and not time_parse_error:
+        from src.release_watch import schedule
+        output["macro_key"] = macro_data.wire_slot(output, schedule())
+    return output
 
 
 def _retry_at(response) -> int:
@@ -300,6 +311,40 @@ def _disclosure_feed(config, headers, result):
     return result
 
 
+def _macro_feed(config):
+    """Public statistics only. Never fall back from a missing month to the previous one."""
+    from src.release_watch import schedule
+    slots = schedule()
+    api = config.adapter == "bls_api"
+    headers = {"User-Agent": RSS_USER_AGENT, "Accept": "application/json" if api else "text/csv"}
+    options = dict(headers=headers, timeout=(4, 8), stream=True, allow_redirects=False)
+    if api:
+        response = requests.post(config.url, json=macro_data.api_request(datetime.now(UTC)), **options)
+    else:
+        response = requests.get(config.url, **options)
+    with response:
+        status = response.status_code
+        if status != 200:
+            retry = _retry_at(response) if status in {429, 503} else 0
+            if status == 403:
+                retry = int(time()) + 6*3600
+            return FeedResult(error=f"HTTP {status}", status=status, retry_at=retry)
+        body = bytearray()
+        for chunk in response.iter_content(65536):
+            body.extend(chunk)
+            if len(body) > 2*1024*1024:
+                return FeedResult(error="oversized statistics", status=status)
+    points = macro_data.parse_bls(body) if api else macro_data.parse_fred(body)
+    now = datetime.now(UTC)
+    records = macro_data.observations(config.source, points, slots, now)
+    expected = [slot for slot in slots if slot["sources"][0] in macro_data.INDICATORS
+                and 0 <= (now - slot["time"]).total_seconds() < 30*86400]
+    missing = [s["label"] for s in expected if macro_data.slot_key(s) not in {r["macro_key"] for r in records}]
+    return FeedResult(records=records, status=status, received=len(records), empty_market=not expected,
+                      error="等待本期：" + "、".join(missing) if missing else "",
+                      newest=max((r["published_at"] for r in records), default=""))
+
+
 def fetch_feed(feed_config: FeedConfig) -> FeedResult:
     """Read public feed metadata only. An invalid entry must not discard its siblings."""
     require_dependencies()
@@ -312,6 +357,8 @@ def fetch_feed(feed_config: FeedConfig) -> FeedResult:
     if feed_config.adapter in DISCLOSURES:
         return _disclosure_feed(feed_config, headers, result)
     try:
+        if feed_config.adapter in {"bls_api", "fred"}:
+            return _macro_feed(feed_config)
         if feed_config.adapter in LISTS:
             headers["Accept"] = "text/html"
         timeout = 6 if feed_config.interval_seconds < 900 else RSS_REQUEST_TIMEOUT_SECONDS
@@ -360,7 +407,7 @@ def fetch_feed(feed_config: FeedConfig) -> FeedResult:
                     stamp = record["published_at"]
                     result.newest = max(result.newest, stamp)
                     result.oldest = min(result.oldest or stamp, stamp)
-                if relevant(record):
+                if record.get("macro_key") or relevant(record):
                     result.records.append(record)
                 else:
                     result.filtered += 1
@@ -377,7 +424,7 @@ def monitor_path():
     return RAW_ARTICLES_PATH.parent / MONITOR_DB.parent.name / MONITOR_DB.name
 
 
-def _fetch_wave(configs, states, fast):
+def _fetch_wave(configs, states, fast, workers=None):
     hosts = defaultdict(list)
     for pos, config in enumerate(configs):
         hosts[urlsplit(config.url).hostname].append(pos)
@@ -402,10 +449,10 @@ def _fetch_wave(configs, states, fast):
                     records, error = response
                     response = FeedResult(records, error or "", received=len(records))
                 # Reconnect once; never weaken TLS, retry a refused request or ignore 429.
-                if config.adapter == "halt" or response.error not in {"SSLError", "ConnectionError", "ConnectTimeout"}:
+                if config.adapter in {"halt", "bls_api", "fred"} or response.error not in {"SSLError", "ConnectionError", "ConnectTimeout"}:
                     break
             # Also enforce the boundary for adapters returning a batch directly.
-            eligible = [r for r in response.records if relevant(r)]
+            eligible = [r for r in response.records if r.get("macro_key") or relevant(r)]
             response.filtered += len(response.records) - len(eligible)
             response.records = eligible
             response.elapsed_ms = round(1000 * (perf_counter() - before))
@@ -415,43 +462,56 @@ def _fetch_wave(configs, states, fast):
     for host, indices in hosts.items():
         width = 1 if host == "www.cninfo.com.cn" else RSS_PER_HOST
         lanes.extend(indices[offset::width] for offset in range(min(len(indices), width)))
-    with ThreadPoolExecutor(max_workers=RSS_WORKERS) as pool:
+    with ThreadPoolExecutor(max_workers=workers or RSS_WORKERS) as pool:
         list(pool.map(lane, sorted(lanes, key=len, reverse=True)))
     return results
 
 
-def poll_feeds(configs: list[FeedConfig], *, fast: bool, scheduled=False, priority_only=False):
+def poll_feeds(configs: list[FeedConfig], *, fast: bool, scheduled=False, priority_only=False, macro_only=False):
     """Commit priority evidence before starting slow ticker scans. One cursor per feed."""
     path = monitor_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with FileLock(str(path) + ".lock", timeout=0 if fast else 90):
+    # A manual macro check should queue behind an in-flight cycle, not
+    # immediately fail just because the desktop watcher is already running.
+    timeout = 90 if not fast else 30 if macro_only and not scheduled else 0
+    with FileLock(str(path) + ".lock", timeout=timeout):
         states = inbox.initialize(path)
         inbox.import_finance_history(path, configs)
-        from src.release_watch import hot_sources
+        from src.release_watch import RAPID_MEDIA, hot_sources
         hot = hot_sources(datetime.now(UTC))
         def priority(c):
             return c.interval_seconds <= 180 or c.source in hot
         requested = [c for c in configs if priority(c)] if priority_only else configs
+        if macro_only:
+            requested = [c for c in configs if c.source in macro_data.PROVIDERS]
         due = inbox.select_due(path, requested, states, time(), scheduled)
         responses = {}
         added, changes = 0, []
         first_poll = None
-        waves = [("priority", [c for c in due if priority(c)]),
-                 ("fast" if fast else "full", [c for c in due if not priority(c)])]
-        for mode, wave in waves:
-            if not wave:
-                continue
-            started = perf_counter()
-            results = _fetch_wave(wave, states, fast)
+        flash = [c for c in due if c.source in hot and
+                 (c.source in RAPID_MEDIA or c.source in macro_data.INDICATORS)]
+        ordinary = [c for c in due if c.source not in macro_data.PROVIDERS and c not in flash]
+        series = [c for c in due if c.source in macro_data.PROVIDERS]
+        waves = [("flash", flash), ("priority", [c for c in ordinary if priority(c)]),
+                 ("fast" if fast else "full", [c for c in ordinary if not priority(c)])]
+
+        def publish(mode, wave, results, elapsed):
+            nonlocal first_poll, added, changes
             responses.update((inbox.feed_key(c), r) for c, r in zip(wave, results, strict=True))
-            added += inbox.record_poll(path, wave, results, states, mode, perf_counter() - started, first_poll=first_poll)
+            added += inbox.record_poll(path, wave, results, states, mode, elapsed, first_poll=first_poll)
             poll = inbox.latest_poll(path)
             first_poll = first_poll or poll["id"]
             if any(result.ok for result in results):
                 try:
-                    alerts = inbox.track_alerts(path, pd.Timestamp(poll["finished"]))
+                    cutoff = pd.Timestamp(poll["finished"])
+                    # Fast path: never make a macro print wait for a full news graph rebuild.
+                    if mode in {"macro", "flash"}:
+                        alerts = inbox.track_alerts(path, cutoff, macro_only=True)
+                        if mode == "flash" and any(not r.get("macro_key") for item in results for r in item.records):
+                            alerts.extend(inbox.track_alerts(path, cutoff))
+                    else:
+                        alerts = inbox.track_alerts(path, cutoff)
                 except Exception as exc:
-                    # A durable capture is still eligible for the next reconciliation.
                     print(f"Alert log incomplete: {type(exc).__name__}", file=sys.stderr)
                     alerts = None
                 inbox.log_alert_check(path, poll["id"], alerts)
@@ -459,15 +519,47 @@ def poll_feeds(configs: list[FeedConfig], *, fast: bool, scheduled=False, priori
                     changes = None
                 elif changes is not None:
                     changes.extend(alerts)
+
+        def capture(mode, wave):
+            if not wave:
+                return
+            started = perf_counter()
+            results = _fetch_wave(wave, states, fast)
+            publish(mode, wave, results, perf_counter()-started)
+
+        # Only the announcement sprint has one dispatch per route. These
+        # sources have distinct hosts; respect the global and per-host limits.
+        if series or flash:
+            started = perf_counter()
+            urgent = [("flash", [c]) for c in flash] + [("macro", [c]) for c in series]
+            ordinary_priority = waves[1][1]
+            with ThreadPoolExecutor(max_workers=RSS_WORKERS) as pool:
+                tasks = {pool.submit(_fetch_wave, batch, states, fast, 1): (mode, batch)
+                         for mode, batch in urgent}
+                if not flash and ordinary_priority:
+                    workers = max(1, RSS_WORKERS - len(series))
+                    tasks[pool.submit(_fetch_wave, ordinary_priority, states, fast, workers)] = waves[1]
+                for task in as_completed(tasks):
+                    mode, batch = tasks[task]
+                    current = perf_counter()
+                    publish(mode, batch, task.result(), current-started)
+                    # Do not attribute the previous batch's alert computation to network I/O.
+                    started = perf_counter()
+            if flash:
+                capture(*waves[1])
+        else:
+            capture(*waves[1])
+        capture(*waves[2])
         ordered = due if fast else configs
         return [responses.get(inbox.feed_key(c), FeedResult(error="minimum interval")) for c in ordered], added, changes
 
 
-def fast_scan(*, scheduled=False, priority_only=False) -> dict:
+def fast_scan(*, scheduled=False, priority_only=False, macro_only=False) -> dict:
     """Capture headlines immediately. No models, article scraping, briefs or CSV writes."""
     started = perf_counter()
     configs = build_feed_configs()
-    results, added, alerts = poll_feeds(configs, fast=True, scheduled=scheduled, priority_only=priority_only)
+    results, added, alerts = poll_feeds(configs, fast=True, scheduled=scheduled, priority_only=priority_only,
+                                       macro_only=macro_only)
     return {"feeds": len(results), "ok": sum(r.ok for r in results),
             "unchanged": sum(r.status == 304 for r in results),
             "filtered": sum(r.filtered for r in results),
